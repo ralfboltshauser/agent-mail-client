@@ -543,6 +543,57 @@ it('keeps a grouped sender at the same position after a representative Bucket co
   expect(representative.threadId).not.toBe(first.threadId)
 })
 
+it('finishes after filing every Thread in a new sender group', async () => {
+  const { adapter, first, representative, low, setCards } = await fixture()
+  setCards(first, representative)
+  await mount(adapter)
+  await open()
+
+  await press('2')
+  expect(within(review()).getByRole('heading', { name: 'Sunday at the studio' })).toBeTruthy()
+  await press('2')
+  expect(within(review()).getByText('All clear')).toBeTruthy()
+  expect(progress()).toBe('1/1')
+
+  await act(async () => adapter.emitChanged())
+  expect(within(review()).getByText('All clear')).toBeTruthy()
+  setCards(first, representative, low)
+  await act(async () => adapter.emitChanged())
+  expect(progress()).toBe('2/2')
+  expect(
+    within(review()).getByRole('heading', { name: 'Invoice for the spring issue' }),
+  ).toBeTruthy()
+  await press('2')
+  expect(within(review()).getByText('All clear')).toBeTruthy()
+
+  await press('Escape')
+  await tick()
+  await open()
+  expect(within(review()).getByRole('heading', { name: firstSubject })).toBeTruthy()
+  await press('Escape')
+  await tick()
+  setCards()
+  await open()
+  expect(within(review()).getByText('All clear')).toBeTruthy()
+})
+
+it('finishes when an Archive settles before the Engine queue catches up', async () => {
+  const { adapter, low, setCards } = await fixture()
+  setCards(low)
+  await mount(adapter)
+  await open()
+  await press('e')
+  expect(within(review()).getByText('Waiting for queued actions')).toBeTruthy()
+
+  await tick(2000)
+  expect(within(review()).getByText('All clear')).toBeTruthy()
+  await press('u')
+  await tick(2000)
+  expect(
+    within(review()).getByRole('heading', { name: 'Invoice for the spring issue' }),
+  ).toBeTruthy()
+})
+
 it('updates the Sender row on an open low-confidence card after replica sync', async () => {
   const { adapter, low, setCards, smart } = await fixture()
   const detail = await adapter.api.thread(low.threadId)
