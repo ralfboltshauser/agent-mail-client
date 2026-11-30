@@ -52,6 +52,26 @@ it('backfills newest Inbox mail first, resumes older pages, and keeps only the f
   })
 })
 
+it('publishes decoded sender names in messages and thread summaries', async () => {
+  const { imap, makeSync, queries } = fixture()
+  const uid = imap.add('INBOX', 'Message-ID: <sender@example.com>')
+  const stored = imap.folder('INBOX').messages.get(uid)
+  if (!stored) throw new Error('Missing fixture message')
+  stored.source = Buffer.from(
+    stored.source
+      .toString()
+      .replace(
+        'From: sender@example.com',
+        'From: =?UTF-8?Q?Garc=C3=ADa=2C?=\r\n =?UTF-8?B?IEFuYQ==?= <sender@example.com>',
+      ),
+  )
+  await makeSync().step('all')
+
+  const sender = { address: 'sender@example.com', name: 'García, Ana' }
+  expect(queries.message(`a:INBOX:1:${uid}`)?.from).toEqual(sender)
+  expect(queries.threads({ inbox: true }).threads[0]?.participants).toEqual([sender])
+})
+
 it('publishes INTERNALDATE separately from the message Date', async () => {
   const { imap, makeSync, queries } = fixture()
   const uid = imap.add('INBOX', 'Message-ID: <delayed@example.com>')
