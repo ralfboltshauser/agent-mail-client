@@ -21,7 +21,7 @@ describe('migrate', () => {
     try {
       expect(migrate(db, { migrations: MIGRATIONS.filter(({ version }) => version <= 7) })).toBe(7)
       expect(MIGRATIONS.filter(({ version }) => version > 7).map(({ version }) => version)).toEqual(
-        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
+        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
       )
       db.exec(`
         INSERT INTO account (id, kind, address, credentials, created_at)
@@ -166,6 +166,45 @@ describe('migrate', () => {
         { account_id: 'i', mirror_hash: null },
       ])
       expect(migrate(db)).toBe(latest)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('keeps warned IMAP drafts paused when upgrading from v27', () => {
+    const db = openDatabase(':memory:')
+    try {
+      migrate(db, { migrations: MIGRATIONS.filter(({ version }) => version <= 27) })
+      db.exec(`
+        INSERT INTO account (id, kind, address, credentials, created_at)
+        VALUES ('account', 'imap', 'owner@example.test', x'00', 0);
+        INSERT INTO draft (id, account_id, provider_draft_id, mirror_written_hash, mirror_left,
+          last_author, updated_at, created_at)
+        VALUES ('warned', 'account', 'current-uid', 'expected-hash', 1, 'owner', 1, 1),
+               ('imported', 'account', 'imported-uid', NULL, 1, 'owner', 1, 1),
+               ('healthy', 'account', 'healthy-uid', 'expected-hash', 0, 'owner', 1, 1);
+        INSERT INTO draft_mirror_removal (account_id, provider_draft_id, mirror_hash, draft_id)
+        VALUES ('account', 'previous-uid', 'queued-hash', 'healthy');
+      `)
+      expect(migrate(db)).toBe(latest)
+      expect(
+        db.prepare('SELECT * FROM draft_mirror_removal ORDER BY provider_draft_id').all(),
+      ).toEqual([
+        {
+          account_id: 'account',
+          draft_id: 'warned',
+          provider_draft_id: 'current-uid',
+          mirror_hash: 'expected-hash',
+          paused: 1,
+        },
+        {
+          account_id: 'account',
+          draft_id: 'healthy',
+          provider_draft_id: 'previous-uid',
+          mirror_hash: 'queued-hash',
+          paused: 0,
+        },
+      ])
     } finally {
       db.close()
     }
