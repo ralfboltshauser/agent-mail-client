@@ -7,6 +7,7 @@ import { DraftsView, OutboxView } from '@/components/compose-views'
 import { MailSettings } from '@/components/mail-settings'
 import { OrganiseNotices, OrganisePicker } from '@/components/organise'
 import { ShortcutsDialog } from '@/components/shortcuts-dialog'
+import { SyncAlert } from '@/components/sync-alert'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { useBucketName } from '@/data/buckets'
 import { shareReply } from '@/data/share-reply'
@@ -379,6 +380,7 @@ export function MailWorkspace({
       />
       <SidebarInset className="min-w-0 overflow-hidden">
         {!sidebarOpen && <div className={expanded ? 'h-11 shrink-0' : 'app-drag h-11 shrink-0'} />}
+        <SyncAlert />
         {view.kind === 'drafts' && !search ? (
           <DraftsView
             accountId={accountId}

@@ -69,6 +69,44 @@ it('preserves the mailbox on a status-only timestamp change', async () => {
   expect(commitCounts().indicator).toBe(1)
 })
 
+it('keeps the sync warning visible until the mailbox reconnects', async () => {
+  const adapter = await mount()
+  const before = mailboxNodes()
+  const message = 'New mail may be missing until AMC reconnects.'
+  expect(screen.queryByText(message)).toBeNull()
+
+  await act(async () => adapter.emitStatus({ phase: 'offline' }))
+  const alert = screen.getByText(message).closest('[role="alert"]')
+  expect(alert?.textContent).toContain('Mail sync interrupted')
+  expectContinuity(before)
+
+  await act(async () => adapter.emitStatus({ phase: 'error', lastSyncAt: Date.now() }))
+  expect(screen.getByText(message).closest('[role="alert"]')).toBe(alert)
+  expectContinuity(before)
+
+  await act(async () => adapter.emitStatus({ phase: 'live' }))
+  expect(screen.queryByText(message)).toBeNull()
+  expectContinuity(before)
+})
+
+it('shows a failed mailbox pull even while the Engine connection is live', async () => {
+  const adapter = await mount()
+  const before = mailboxNodes()
+  await act(async () =>
+    adapter.emitStatus({
+      failure: { errorClass: 'EngineError', id: 'synthetic-pull-error', kind: 'Run' },
+      mailCheck: 'checking',
+    }),
+  )
+  expect(screen.getByRole('alert').textContent).toContain('Mail sync interrupted')
+  expectContinuity(before)
+
+  await act(async () => adapter.emitStatus({ failure: undefined, healthRefreshFailed: true }))
+  expect(screen.queryByRole('alert')).toBeNull()
+  expectContinuity(before)
+  expectBudget({ ...idleMailbox, indicator: 2 })
+})
+
 it('commits only the indicator during a no-op Check for New Mail', async () => {
   const adapter = await mount()
   const before = mailboxNodes()
