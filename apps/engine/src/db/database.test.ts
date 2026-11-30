@@ -15,13 +15,56 @@ describe('migrate', () => {
     expect(schemaVersion(db)).toBe(latest)
   })
 
+  it('repairs stored sender names, search, and replica change records', () => {
+    using db = openDatabase(':memory:')
+    migrate(db, { migrations: MIGRATIONS.filter(({ version }) => version <= 27) })
+    const encoded = { address: 'sender@example.com', name: '=?ISO-8859-1?Q?Andr=E9?=' }
+    const plain = { address: 'other@example.com', name: 'Other' }
+    db.exec(`
+      INSERT INTO account (id, kind, address, credentials, created_at)
+      VALUES ('a', 'imap', 'owner@example.com', x'00', 0);
+    `)
+    const insertThread = db.prepare(
+      "INSERT INTO thread (id, account_id, provider_thread_id, participants) VALUES (?, 'a', ?, ?)",
+    )
+    insertThread.run('a:t', 't', JSON.stringify([encoded, plain]))
+    insertThread.run('a:u', 'u', JSON.stringify([plain]))
+    const insertMessage = db.prepare(`
+      INSERT INTO message (id, account_id, thread_id, provider_id, sent_at, from_json)
+      VALUES (?, 'a', ?, ?, 0, ?)
+    `)
+    insertMessage.run('a:m', 'a:t', 'm', JSON.stringify(encoded))
+    insertMessage.run('a:n', 'a:u', 'n', JSON.stringify(plain))
+
+    expect(migrate(db)).toBe(latest)
+    const decoded = { ...encoded, name: 'André' }
+    expect(db.prepare("SELECT from_json, modseq FROM message WHERE id = 'a:m'").get()).toEqual({
+      from_json: JSON.stringify(decoded),
+      modseq: 1,
+    })
+    expect(db.prepare("SELECT participants, modseq FROM thread WHERE id = 'a:t'").get()).toEqual({
+      participants: JSON.stringify([decoded, plain]),
+      modseq: 2,
+    })
+    expect(
+      db.prepare("SELECT count(*) AS n FROM message_fts WHERE message_fts MATCH 'André'").get(),
+    ).toEqual({ n: 1 })
+    expect(migrate(db)).toBe(latest)
+    expect(
+      db.prepare('SELECT entity, entity_id, op FROM change_log ORDER BY modseq').all(),
+    ).toEqual([
+      { entity: 'message', entity_id: 'a:m', op: 'upsert' },
+      { entity: 'thread', entity_id: 'a:t', op: 'upsert' },
+    ])
+  })
+
   it('upgrades a populated v7 database and preserves the v7 backup', () => {
     const dir = tempDir()
     const db = openDatabase(join(dir, 'mail.db'))
     try {
       expect(migrate(db, { migrations: MIGRATIONS.filter(({ version }) => version <= 7) })).toBe(7)
       expect(MIGRATIONS.filter(({ version }) => version > 7).map(({ version }) => version)).toEqual(
-        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29],
       )
       db.exec(`
         INSERT INTO account (id, kind, address, credentials, created_at)
@@ -171,10 +214,10 @@ describe('migrate', () => {
     }
   })
 
-  it('keeps the v27 draft cleanup insert usable after upgrading', () => {
+  it('keeps the previous draft cleanup insert usable after upgrading', () => {
     const db = openDatabase(':memory:')
     try {
-      migrate(db, { migrations: MIGRATIONS.filter(({ version }) => version <= 27) })
+      migrate(db, { migrations: MIGRATIONS.filter(({ version }) => version <= 28) })
       db.exec(`
         INSERT INTO account (id, kind, address, credentials, created_at)
         VALUES ('account', 'imap', 'owner@example.test', x'00', 0);

@@ -154,7 +154,8 @@ function applyMigrations(
       db.exec(
         'CREATE TABLE IF NOT EXISTS schema_migration (version INTEGER PRIMARY KEY, name TEXT NOT NULL) STRICT',
       )
-      db.exec(migration.sql)
+      if (migration.apply) migration.apply(db)
+      else db.exec(migration.sql)
       db.prepare('INSERT INTO schema_migration VALUES (?, ?)').run(
         migration.version,
         migration.name,

@@ -1,5 +1,6 @@
 import type { Address } from '@amc/protocol'
 import { parseAddressList } from '../addresses.ts'
+import { decodeSenderName } from './display-name.ts'
 import { normalizeSender } from './index.ts'
 
 /** Accept a single mailbox. The general mail parser deliberately tolerates partial lists. */
@@ -39,5 +40,7 @@ export function senderMailbox(value: string | undefined): Address | null {
   }
   if (quoted || comment || angle) return null
   const [mailbox, extra] = parseAddressList(value)
-  return mailbox && !extra && normalizeSender(mailbox.address) ? mailbox : null
+  if (!mailbox || extra || !normalizeSender(mailbox.address)) return null
+  // Decode only the display name after validating the mailbox syntax.
+  return { ...mailbox, name: decodeSenderName(mailbox.name) }
 }
