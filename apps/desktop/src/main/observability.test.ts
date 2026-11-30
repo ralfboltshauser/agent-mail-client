@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { createLogger, isCorrelationId, REQUEST_ID_HEADER } from '@amc/observability'
 import type { IpcMainInvokeEvent } from 'electron'
 import { afterEach, expect, it, vi } from 'vitest'
+import { formatFailure, readFailure } from '../shared/failure'
 import { projectActionFailures } from './action-failures'
 import { EngineClient } from './engine'
 import { configureDesktopLogs, ipcError } from './observability'
@@ -26,6 +27,41 @@ const canaries = [
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
+})
+
+it.each([
+  [
+    'request timeout',
+    'The Engine did not respond in time. Check that your Host is online and reachable.',
+  ],
+  [
+    'body timeout',
+    'The Engine did not respond in time. Check that your Host is online and reachable.',
+  ],
+  ['unreachable', 'Could not connect to the Engine. Check that your Host is online and reachable.'],
+] as const)('preserves a safe Engine %s explanation across IPC', async (failure, hint) => {
+  const controller = new AbortController()
+  const expire = () => {
+    controller.abort(new DOMException('Synthetic deadline', 'TimeoutError'))
+    controller.signal.throwIfAborted()
+  }
+  let id: string | null = null
+  vi.stubGlobal('fetch', async (_url: URL, init: RequestInit) => {
+    id = new Headers(init.headers).get(REQUEST_ID_HEADER)
+    if (failure === 'request timeout') expire()
+    if (failure === 'body timeout') return Object.assign(new Response('{}'), { json: expire })
+    throw new TypeError(canaries.join(' '))
+  })
+  const engine = new EngineClient('http://engine.invalid', 'synthetic-grant')
+  const error = await engine
+    .get('/v1/triage/queue', { signal: controller.signal })
+    .catch((cause: unknown) => ipcError('amc:triageQueue', cause))
+  expect(error).toBeInstanceOf(Error)
+  expect(isCorrelationId(id)).toBe(true)
+  const wireError = new Error(`Error invoking remote method 'amc:triageQueue': ${error}`)
+  const details = readFailure(wireError)
+  expect(details).toBeDefined()
+  expect(details && formatFailure(details)).toBe(`${hint}\nEngineError · Request ${id}`)
 })
 
 it('keeps failures correlated across Engine requests, IPC, and local logs', async () => {
