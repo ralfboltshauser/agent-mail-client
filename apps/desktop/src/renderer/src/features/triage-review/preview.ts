@@ -2,19 +2,16 @@ import type { InboxSender } from '@amc/protocol'
 import type { AmcApi, SmartInboxApi } from '../../../../shared/api'
 import { type Candidate, cardKey, type Preview, type ReviewAction } from './model'
 
-export async function loadPreview(
-  api: AmcApi,
+export async function lookupCandidate(
   smart: SmartInboxApi,
   id: Candidate['id'],
   history: ReviewAction[],
-  batch: string,
 ) {
   const omit =
     id.kind === 'sender'
       ? history
           .filter(
             (entry) =>
-              entry.batch === batch &&
               cardKey(entry.card) === cardKey(id) &&
               ['organise', 'bucket', 'reply', 'filter'].includes(entry.decision.kind) &&
               ['pending', 'applied'].includes(entry.status) &&
@@ -30,7 +27,18 @@ export async function loadPreview(
     ...(omit.length ? { omitThreads: JSON.stringify([...new Set(omit)].slice(-100)) } : {}),
   })
   if (!page.reviewLookup) throw new Error('Update the Engine to use desktop triage review.')
-  const candidate = page.cards.find((item) => cardKey(item.id) === cardKey(id))
+  return page.cards.find(
+    (item) => cardKey(item.id) === cardKey(id) && !omit.includes(item.threadId),
+  )
+}
+
+export async function loadPreview(
+  api: AmcApi,
+  smart: SmartInboxApi,
+  id: Candidate['id'],
+  history: ReviewAction[],
+) {
+  const candidate = await lookupCandidate(smart, id, history)
   if (!candidate) return null
   const detail = await api.thread(candidate.threadId)
   const message = detail?.messages.find(({ id }) => id === candidate.messageId)

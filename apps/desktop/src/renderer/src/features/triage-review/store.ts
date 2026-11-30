@@ -31,6 +31,7 @@ export class ReviewStore {
   #active = false
   #awaitingEntrySnapshot = false
   #entrySkips = new Set<string>()
+  #entryBatches = new Set<string>()
   #read = 0
   #replicaVersion = 0
   #working = false
@@ -82,6 +83,14 @@ export class ReviewStore {
     return this.#saved?.history ?? []
   }
 
+  #previewHistory(batch: string) {
+    return this.#history.filter(
+      (entry) =>
+        entry.batch === batch ||
+        (this.#entryBatches.has(batch) && this.#entryBatches.has(entry.batch)),
+    )
+  }
+
   #save() {
     if (!this.#saved) return false
     try {
@@ -116,6 +125,7 @@ export class ReviewStore {
     this.#active = true
     this.#awaitingEntrySnapshot = true
     this.#entrySkips.clear()
+    this.#entryBatches.clear()
     this.#publish({
       card: null,
       error: null,
@@ -200,23 +210,19 @@ export class ReviewStore {
     exhausted = false,
   ) {
     const smart = await this.#ownerApi()
-    const session = this.#session
+    let session = this.#session
     const accountId = JSON.parse(this.#account) as string | null
     while (generation === this.#read && this.#active) {
       const version = this.#replicaVersion
       const cards = await loadQueue(smart, accountId ?? undefined)
       if (generation !== this.#read || !this.#saved) return
       if (version !== this.#replicaVersion) continue
-      this.#queueVersion = version
-
       if (mode === 'start') {
+        this.#queueVersion = version
         this.#awaitingEntrySnapshot = false
         if (cards.length || session?.ids.length) {
-          this.#switchBatch(this.#account, {
-            batch: crypto.randomUUID(),
-            ids: cards.map(({ id }) => id),
-            index: 0,
-          })
+          this.#startBatch(cards.map(({ id }) => id))
+          session = this.#session
         }
         if (cards.length) {
           await this.#display(generation, undefined, true)
@@ -225,14 +231,25 @@ export class ReviewStore {
       }
 
       const skips = this.#skips()
-      const { ready, skipped, pending } = partitionQueue(cards, skips, this.#history)
+      const queued = new Set(
+        mode === 'append' ? session?.ids.slice(session.index).map(cardKey) : undefined,
+      )
+      const { ready, skipped, pending } = await partitionQueue(
+        smart,
+        cards,
+        skips,
+        this.#history,
+        this.#history.filter(({ batch }) => this.#entryBatches.has(batch)),
+        queued,
+      )
+      if (generation !== this.#read || session !== this.#session) return
+      if (version !== this.#replicaVersion) continue
+      this.#queueVersion = version
       if (mode === 'append') {
         if (!session) return
-        const queued = new Set(session.ids.slice(session.index).map(cardKey))
-        const additions = ready.filter((id) => !queued.has(cardKey(id)))
-        if (additions.length) {
+        if (ready.length) {
           const wasLast = session.index === session.ids.length - 1
-          session.ids.push(...additions)
+          session.ids.push(...ready)
           this.#save()
           this.#publish({ progress: `${session.index + 1}/${session.ids.length}` })
           if (wasLast) this.#preload(session.batch, session.index + 1)
@@ -250,12 +267,8 @@ export class ReviewStore {
             if (revisited.has(cardKey(card))) this.#entrySkips.delete(id)
           }
         }
-        const visited = new Set(session?.ids.map(cardKey))
-        if (!session || revisiting || ids.some((id) => visited.has(cardKey(id)))) {
-          this.#switchBatch(this.#account, { batch: crypto.randomUUID(), ids, index: 0 })
-        } else {
-          session.ids.push(...ids)
-        }
+        if (!session || revisiting) this.#startBatch(ids)
+        else session.ids.push(...ids)
         await this.#display(generation, undefined, true)
         return
       }
@@ -271,6 +284,12 @@ export class ReviewStore {
       })
       return
     }
+  }
+
+  #startBatch(ids: Session['ids']) {
+    const batch = crypto.randomUUID()
+    this.#entryBatches.add(batch)
+    this.#switchBatch(this.#account, { batch, ids, index: 0 })
   }
 
   #switchBatch(accountKey: string, session: Session) {
@@ -309,8 +328,7 @@ export class ReviewStore {
           this.#api,
           this.#smart,
           session.ids[index],
-          this.#history,
-          session.batch,
+          this.#previewHistory(session.batch),
         )
       }
       if (generation !== this.#read) return
@@ -343,7 +361,7 @@ export class ReviewStore {
     const generation = this.#read
     const replicaVersion = this.#replicaVersion
     if (!id || !this.#smart) return
-    void loadPreview(this.#api, this.#smart, id, this.#history, batch)
+    void loadPreview(this.#api, this.#smart, id, this.#previewHistory(batch))
       .then((preview) => {
         if (preview && generation === this.#read && replicaVersion === this.#replicaVersion)
           this.#next = { batch, index, preview }
@@ -405,8 +423,7 @@ export class ReviewStore {
       this.#api,
       smart,
       card.id,
-      this.#history,
-      this.#session?.batch ?? '',
+      this.#previewHistory(this.#session?.batch ?? ''),
     )
     if (
       this.#view.card !== card ||
