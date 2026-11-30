@@ -235,6 +235,7 @@ export class Drafts {
   readonly #api: (accountId: string) => DraftMirror | null
   readonly #log: Logger | undefined
   readonly #mirrorStatuses = { push: new OperationStatus(), remove: new OperationStatus() }
+  #lastCleanupRow = 0
   readonly #mirror = new Map<string, Promise<unknown>>()
 
   constructor(
@@ -645,9 +646,11 @@ export class Drafts {
     const oldMirrors = this.#db
       .prepare('SELECT * FROM draft_mirror_removal WHERE draft_id = ?')
       .all(id) as unknown as MirrorRemoval[]
+    let cleanupPending = false
     for (const old of oldMirrors) {
       const outcome = await this.#removeOldMirror(old)
       if (outcome === 'changed' || outcome === 'absent') throw new DraftError(MIRROR_CHANGED, 409)
+      cleanupPending ||= outcome === 'retry'
     }
     const row = this.#row(id)
     if (!row || row.modseq !== message.revision) throw new DraftError(DRAFT_CHANGED, 409)
@@ -663,7 +666,7 @@ export class Drafts {
         const hash = this.#removalHash(row)
         if (!api?.imap) {
           this.#queueMirrorRemoval(row, hash)
-          this.#markMirrorLeft(id)
+          cleanupPending = true
         } else if (!(await this.#removeImapMirror(api, row.provider_draft_id, hash))) {
           this.#pauseImapCleanup({
             account_id: row.account_id,
@@ -689,6 +692,7 @@ export class Drafts {
     }
     return outbox.enqueue(principal, input, () => ({
       ...this.freeze(id, message.revision),
+      ...(cleanupPending && { originalDraftLeft: true }),
       // Keep the source when the composer cannot faithfully reproduce it.
       ...(importedImapDraft &&
         row.mirror_hash &&
@@ -861,9 +865,12 @@ export class Drafts {
       )
       .all() as { id: string }[]
     await Promise.allSettled(pending.map(({ id }) => this.#push(id)))
+    // Rotate past failures so an offline account cannot monopolize cleanup.
     const removals = this.#db
-      .prepare('SELECT * FROM draft_mirror_removal LIMIT 20')
-      .all() as unknown as MirrorRemoval[]
+      .prepare(`SELECT rowid AS sequence, * FROM draft_mirror_removal
+        ORDER BY rowid <= ?, rowid LIMIT 20`)
+      .all(this.#lastCleanupRow) as unknown as (MirrorRemoval & { sequence: number })[]
+    this.#lastCleanupRow = removals.at(-1)?.sequence ?? 0
     await Promise.allSettled(
       removals.map((row) =>
         this.#withMirror(row.draft_id, async () => {

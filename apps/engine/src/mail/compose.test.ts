@@ -1445,6 +1445,41 @@ it('retries pending IMAP cleanup before mirroring the latest edit', async () => 
   db.close()
 })
 
+it('clears the temporary cleanup warning when an undone draft reconnects', async () => {
+  const { account, call, db, drafts, folder, setProviderAvailable } = imapDraftSetup()
+  const original = await drafts.create(
+    { accountId: account, body: 'Original', to: reader },
+    'owner',
+  )
+  setProviderAvailable(false)
+  const send = await call('/outbox', 'POST', {
+    id: 'send-while-disconnected',
+    draftId: original.id,
+    revision: original.revision,
+  })
+  expect(await send.json()).toMatchObject({ status: 'queued', originalDraftLeft: true })
+  expect((await call('/outbox/send-while-disconnected/cancel', 'POST')).status).toBe(200)
+  setProviderAvailable(true)
+  await drafts.mirrorPending()
+  expect(folder.messages.size).toBe(0)
+  expect(drafts.compose(original.id)?.originalDraftLeft).toBe(false)
+  db.close()
+})
+
+it('rotates cleanup batches past an unavailable IMAP account', async () => {
+  const { account, db, drafts, setProviderAvailable } = imapDraftSetup()
+  setProviderAvailable(false)
+  const queue = db.prepare('INSERT INTO draft_mirror_removal VALUES (?, ?, ?, ?)')
+  for (let i = 0; i < 20; i++) queue.run(account, `imap-uid-${i}`, 'hash', 'discarded-draft')
+  queue.run('gmail', 'gmail-draft', 'hash', 'discarded-draft')
+  const count = () => db.prepare('SELECT count(*) AS count FROM draft_mirror_removal').get()
+  await drafts.mirrorPending()
+  expect(count()).toEqual({ count: 21 })
+  await drafts.mirrorPending()
+  expect(count()).toEqual({ count: 20 })
+  db.close()
+})
+
 it.each(['new UID', 'UIDVALIDITY reset'])(
   'rebinds a byte-identical IMAP draft after a %s and leaves the replacement on send',
   async (scenario) => {
