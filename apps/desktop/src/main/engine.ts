@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { fetchWithRequestId, newRequestId, type RequestId } from '@amc/observability'
 import type { ApiError } from '@amc/protocol'
-import { failureDetails } from '../shared/failure'
+import { engineConnectionHints, failureDetails } from '../shared/failure'
 import { mainLog, rememberFailure } from './observability'
 
 const requests = new WeakMap<object, RequestId>()
@@ -57,6 +57,8 @@ export class EngineClient {
       if (body && typeof body === 'object') requests.set(body, requestId)
       return body
     } catch (error) {
+      if (init.signal?.reason?.name === 'TimeoutError')
+        throw this.#connectionFailure('body', requestId, error, 'timeout')
       throw this.#failed('body', requestId, error)
     }
   }
@@ -67,17 +69,34 @@ export class EngineClient {
     return err
   }
 
+  #connectionFailure(
+    stage: 'request' | 'body',
+    requestId: RequestId,
+    cause: unknown,
+    kind: keyof typeof engineConnectionHints,
+  ): EngineError {
+    this.#failed(stage, requestId, cause)
+    const connectionHint = engineConnectionHints[kind]
+    const error = new EngineError(0, 'unreachable', connectionHint)
+    rememberFailure(error, { ...failureDetails(error, requestId, 'Request'), connectionHint })
+    return error
+  }
+
   async #fetch(path: string, init: RequestInit, requestId: RequestId): Promise<Response> {
     try {
       const headers = new Headers(init.headers)
       headers.set('Authorization', `Bearer ${this.#token}`)
       return await fetchWithRequestId(new URL(path, this.baseUrl), { ...init, headers }, requestId)
     } catch (cause) {
-      const error = new EngineError(0, 'unreachable', 'Cannot reach the Engine')
-      if (init.signal?.aborted && init.signal.reason?.name === 'AbortError') throw error
-      this.#failed('request', requestId, cause)
-      rememberFailure(error, failureDetails(error, requestId, 'Request'))
-      throw error
+      if (init.signal?.reason?.name === 'AbortError')
+        throw new EngineError(0, 'unreachable', 'Cannot reach the Engine')
+      const timedOut = init.signal?.reason?.name === 'TimeoutError'
+      throw this.#connectionFailure(
+        'request',
+        requestId,
+        cause,
+        timedOut ? 'timeout' : 'unreachable',
+      )
     }
   }
 

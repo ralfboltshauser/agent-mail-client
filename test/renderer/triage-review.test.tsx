@@ -376,12 +376,20 @@ it('checks the live queue at the end and retries a failed refresh before showing
 
   // A revision arrives while the empty response is in flight.
   setCards(low)
-  smart.triageQueue.mockRejectedValueOnce(new Error('Offline'))
+  const id = '3bc6143c-353f-4cae-a6a3-67b02f4d9615'
+  const hint = 'The Engine did not respond in time. Check that your Host is online and reachable.'
+  smart.triageQueue.mockRejectedValueOnce(
+    new Error(
+      `Error invoking remote method 'amc:triageQueue': Error: ${hint}\nEngineError · Request ${id}`,
+    ),
+  )
   await act(async () => adapter.emitChanged())
   await act(async () =>
     staleEnd.resolve({ reviewLookup: true, cards: [], revision: 11, cursor: null }),
   )
-  expect(within(review()).getByRole('alert').textContent).toMatch(/Error · Request /)
+  expect(within(review()).getByRole('alert').textContent).toContain(
+    `${hint}\nEngineError · Request ${id}`,
+  )
   expect(within(review()).queryByText('All clear')).toBeNull()
   await click(within(review()).getByRole('button', { name: 'Retry' }))
   expect(within(review()).getByText('1 skipped')).toBeTruthy()
