@@ -839,4 +839,25 @@ export const MIGRATIONS: readonly Migration[] = [
     name: 'Decode stored sender display names',
     apply: repairSenderNames,
   },
+  {
+    version: 29,
+    name: 'Persist refused IMAP draft cleanup',
+    sql: `
+      CREATE INDEX draft_mirror_cleanup ON draft_mirror_removal (draft_id, account_id);
+      CREATE TABLE imap_draft_cleanup_pause (
+        account_id TEXT NOT NULL REFERENCES account (id) ON DELETE CASCADE,
+        provider_draft_id TEXT NOT NULL,
+        mirror_hash TEXT,
+        draft_id TEXT NOT NULL REFERENCES draft (id) ON DELETE CASCADE,
+        PRIMARY KEY (account_id, provider_draft_id)
+      ) STRICT;
+      CREATE INDEX imap_draft_cleanup_pause_draft
+        ON imap_draft_cleanup_pause (draft_id, account_id);
+
+      CREATE VIEW draft_cleanup_target AS
+        SELECT account_id, provider_draft_id, draft_id FROM draft_mirror_removal
+        UNION ALL
+        SELECT account_id, provider_draft_id, draft_id FROM imap_draft_cleanup_pause;
+    `,
+  },
 ]

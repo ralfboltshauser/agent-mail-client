@@ -27,7 +27,7 @@ import { MailQueries } from './queries.ts'
 import { MailStore } from './store.ts'
 import { advanceMailboxGeneration } from './triage/annotations.ts'
 
-function setup(imap?: { mirror: () => DraftMirror; delivery: () => Delivery }) {
+function setup(imap?: { mirror: () => DraftMirror | null; delivery: () => Delivery }) {
   const db = testDb()
   const blobs = new BlobStore(tempDir())
   const store = new MailStore(db, blobs)
@@ -882,8 +882,9 @@ function imapDraftSetup() {
   fake.capabilities.set('UIDPLUS', true)
   const credentials = draftCredentials()
   let provider = new ImapProvider(credentials, () => fake.client)
+  let providerAvailable = true
   const { db, store, queries, drafts, outbox, call, advance } = setup({
-    mirror: () => imapDraftMirror(provider),
+    mirror: () => (providerAvailable ? imapDraftMirror(provider) : null),
     delivery: () => imapDelivery(provider),
   })
   const { id: account } = upsertImapAccount(db, store, sealer, { address, credentials })
@@ -917,6 +918,9 @@ function imapDraftSetup() {
     folder,
     outbox,
     provider,
+    setProviderAvailable: (available: boolean) => {
+      providerAvailable = available
+    },
     relink,
     call,
     advance,
@@ -1349,9 +1353,12 @@ it('replaces only the previous AMC-created mirror when editing an IMAP draft', a
   }
 })
 
-it('keeps an AMC-created IMAP mirror when its full source changes at the same UID', async () => {
-  const { account, db, drafts, fake, folder } = imapDraftSetup()
-  const original = await drafts.create({ accountId: account, body: 'Original content' }, 'owner')
+it('pauses IMAP mirroring when the previous copy fails byte verification', async () => {
+  const { account, db, drafts, fake, folder, outbox, provider } = imapDraftSetup()
+  const original = await drafts.create(
+    { accountId: account, body: 'Original content', to: reader },
+    'owner',
+  )
   const uid = fixture([...folder.messages.keys()][0])
   const message = fixture(folder.messages.get(uid))
   message.source = Buffer.concat([Buffer.from('X-Provider-Header: changed\r\n'), message.source])
@@ -1361,6 +1368,115 @@ it('keeps an AMC-created IMAP mirror when its full source changes at the same UI
   expect(folder.messages.has(uid)).toBe(true)
   expect(fake.appended).toHaveLength(2)
   expect(drafts.compose(original.id)?.originalDraftLeft).toBe(true)
+
+  for (const body of ['Another edit', 'Latest edit']) {
+    await drafts.update(original.id, { body }, 'owner')
+    await drafts.mirrorPending()
+  }
+  expect(drafts.compose(original.id)?.body).toBe('Latest edit')
+  expect(drafts.mirrorStatus(original.id)).toBe('provider-copy-left')
+  expect(fake.appended).toHaveLength(2)
+  expect(folder.messages.has(uid)).toBe(true)
+  expect(db.prepare('SELECT draft_id FROM imap_draft_cleanup_pause').all()).toEqual([
+    { draft_id: original.id },
+  ])
+  await drafts.pullImap(account, provider)
+  expect(drafts.list()).toHaveLength(1)
+
+  const current = fixture(drafts.compose(original.id))
+  const send = await drafts.prepareSend(
+    { id: 'send-paused', draftId: original.id, revision: current.revision },
+    draftOwner,
+    outbox,
+  )
+  expect(send).toMatchObject({ status: 'queued', originalDraftLeft: true })
+  expect(folder.messages.has(uid)).toBe(true)
+  db.close()
+})
+
+it('keeps IMAP mirroring paused after undoing a send whose draft cleanup was refused', async () => {
+  const { account, call, db, drafts, fake, folder } = imapDraftSetup()
+  const original = await drafts.create(
+    { accountId: account, body: 'Original', to: reader },
+    'owner',
+  )
+  const message = fixture([...folder.messages.values()][0])
+  message.source = Buffer.concat([Buffer.from('X-Provider-Header: changed\r\n'), message.source])
+
+  const send = await call('/outbox', 'POST', {
+    id: 'send-with-refused-cleanup',
+    draftId: original.id,
+    revision: original.revision,
+  })
+  expect(await send.json()).toMatchObject({ status: 'queued', originalDraftLeft: true })
+  const cancel = await call('/outbox/send-with-refused-cleanup/cancel', 'POST')
+  expect(cancel.status).toBe(200)
+  await drafts.update(original.id, { body: 'After undo' }, 'owner')
+  await drafts.mirrorPending()
+  expect(drafts.compose(original.id)?.body).toBe('After undo')
+  expect(fake.appended).toHaveLength(1)
+  db.close()
+})
+
+it('retries pending IMAP cleanup before mirroring the latest edit', async () => {
+  const { account, db, drafts, fake, folder, provider, setProviderAvailable } = imapDraftSetup()
+  const original = await drafts.create({ accountId: account, body: 'Original' }, 'owner')
+  const uid = fixture([...folder.messages.keys()][0])
+  const cleanup = vi.spyOn(provider, 'deleteDraft')
+  cleanup.mockRejectedValue(new Error('Temporary connection failure'))
+
+  await drafts.update(original.id, { body: 'First edit' }, 'owner')
+  await drafts.mirrorPending()
+  setProviderAvailable(false)
+  await drafts.update(original.id, { body: 'Newest edit' }, 'owner')
+  await drafts.mirrorPending()
+  expect(fake.appended).toHaveLength(2)
+  expect(folder.messages.has(uid)).toBe(true)
+
+  cleanup.mockRestore()
+  setProviderAvailable(true)
+  await drafts.mirrorPending()
+  await drafts.mirrorPending()
+  expect(fake.appended).toHaveLength(3)
+  expect(folder.messages.size).toBe(1)
+  expect(drafts.mirrorStatus(original.id)).toBe('mirrored')
+  const remote = fixture([...folder.messages.values()][0])
+  expect(remote.source.toString()).toContain('Newest edit')
+  db.close()
+})
+
+it('clears the temporary cleanup warning when an undone draft reconnects', async () => {
+  const { account, call, db, drafts, folder, setProviderAvailable } = imapDraftSetup()
+  const original = await drafts.create(
+    { accountId: account, body: 'Original', to: reader },
+    'owner',
+  )
+  setProviderAvailable(false)
+  const send = await call('/outbox', 'POST', {
+    id: 'send-while-disconnected',
+    draftId: original.id,
+    revision: original.revision,
+  })
+  expect(await send.json()).toMatchObject({ status: 'queued', originalDraftLeft: true })
+  expect((await call('/outbox/send-while-disconnected/cancel', 'POST')).status).toBe(200)
+  setProviderAvailable(true)
+  await drafts.mirrorPending()
+  expect(folder.messages.size).toBe(0)
+  expect(drafts.compose(original.id)?.originalDraftLeft).toBe(false)
+  db.close()
+})
+
+it('rotates cleanup batches past an unavailable IMAP account', async () => {
+  const { account, db, drafts, setProviderAvailable } = imapDraftSetup()
+  setProviderAvailable(false)
+  const queue = db.prepare('INSERT INTO draft_mirror_removal VALUES (?, ?, ?, ?)')
+  for (let i = 0; i < 20; i++) queue.run(account, `imap-uid-${i}`, 'hash', 'discarded-draft')
+  queue.run('gmail', 'gmail-draft', 'hash', 'discarded-draft')
+  const count = () => db.prepare('SELECT count(*) AS count FROM draft_mirror_removal').get()
+  await drafts.mirrorPending()
+  expect(count()).toEqual({ count: 21 })
+  await drafts.mirrorPending()
+  expect(count()).toEqual({ count: 20 })
   db.close()
 })
 

@@ -64,7 +64,7 @@ describe('migrate', () => {
     try {
       expect(migrate(db, { migrations: MIGRATIONS.filter(({ version }) => version <= 7) })).toBe(7)
       expect(MIGRATIONS.filter(({ version }) => version > 7).map(({ version }) => version)).toEqual(
-        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29],
       )
       db.exec(`
         INSERT INTO account (id, kind, address, credentials, created_at)
@@ -209,6 +209,42 @@ describe('migrate', () => {
         { account_id: 'i', mirror_hash: null },
       ])
       expect(migrate(db)).toBe(latest)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('keeps the previous draft cleanup insert usable after upgrading', () => {
+    const db = openDatabase(':memory:')
+    try {
+      migrate(db, { migrations: MIGRATIONS.filter(({ version }) => version <= 28) })
+      db.exec(`
+        INSERT INTO account (id, kind, address, credentials, created_at)
+        VALUES ('account', 'imap', 'owner@example.test', x'00', 0);
+        INSERT INTO draft_mirror_removal (account_id, provider_draft_id, mirror_hash, draft_id)
+        VALUES ('account', 'previous-uid', 'queued-hash', 'draft');
+      `)
+      expect(migrate(db)).toBe(latest)
+      db.exec(`
+        INSERT INTO draft_mirror_removal
+        VALUES ('account', 'rollback-uid', 'rollback-hash', 'draft');
+      `)
+      expect(
+        db.prepare('SELECT * FROM draft_mirror_removal ORDER BY provider_draft_id').all(),
+      ).toEqual([
+        {
+          account_id: 'account',
+          draft_id: 'draft',
+          provider_draft_id: 'previous-uid',
+          mirror_hash: 'queued-hash',
+        },
+        {
+          account_id: 'account',
+          draft_id: 'draft',
+          provider_draft_id: 'rollback-uid',
+          mirror_hash: 'rollback-hash',
+        },
+      ])
     } finally {
       db.close()
     }

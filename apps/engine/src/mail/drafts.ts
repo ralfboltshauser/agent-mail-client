@@ -235,6 +235,7 @@ export class Drafts {
   readonly #api: (accountId: string) => DraftMirror | null
   readonly #log: Logger | undefined
   readonly #mirrorStatuses = { push: new OperationStatus(), remove: new OperationStatus() }
+  #lastCleanupRow = 0
   readonly #mirror = new Map<string, Promise<unknown>>()
 
   constructor(
@@ -260,6 +261,7 @@ export class Drafts {
     const row = this.#row(id)
     if (!row) return 'unavailable'
     if (row.mirror_conflict) return 'conflict'
+    if (row.mirror_left && this.#hasImapCleanup(row)) return 'provider-copy-left'
     if (row.mirror_error) return 'failed'
     if (row.mirror_dirty) return 'pending'
     if (row.mirror_left) return 'provider-copy-left'
@@ -644,9 +646,11 @@ export class Drafts {
     const oldMirrors = this.#db
       .prepare('SELECT * FROM draft_mirror_removal WHERE draft_id = ?')
       .all(id) as unknown as MirrorRemoval[]
+    let cleanupPending = false
     for (const old of oldMirrors) {
       const outcome = await this.#removeOldMirror(old)
       if (outcome === 'changed' || outcome === 'absent') throw new DraftError(MIRROR_CHANGED, 409)
+      cleanupPending ||= outcome === 'retry'
     }
     const row = this.#row(id)
     if (!row || row.modseq !== message.revision) throw new DraftError(DRAFT_CHANGED, 409)
@@ -659,8 +663,18 @@ export class Drafts {
     } else if (row.provider_draft_id) {
       const api = this.#api(row.account_id)
       if (this.#isImap(row.account_id)) {
-        if (!(await this.#removeImapMirror(api, row.provider_draft_id, this.#removalHash(row))))
-          this.#markMirrorLeft(id)
+        const hash = this.#removalHash(row)
+        if (!api?.imap) {
+          this.#queueMirrorRemoval(row, hash)
+          cleanupPending = true
+        } else if (!(await this.#removeImapMirror(api, row.provider_draft_id, hash))) {
+          this.#pauseImapCleanup({
+            account_id: row.account_id,
+            provider_draft_id: row.provider_draft_id,
+            mirror_hash: hash,
+            draft_id: id,
+          })
+        }
       } else {
         if (!api)
           throw new DraftError('Could not remove the provider draft. Sign in again before sending.')
@@ -678,6 +692,7 @@ export class Drafts {
     }
     return outbox.enqueue(principal, input, () => ({
       ...this.freeze(id, message.revision),
+      ...(cleanupPending && { originalDraftLeft: true }),
       // Keep the source when the composer cannot faithfully reproduce it.
       ...(importedImapDraft &&
         row.mirror_hash &&
@@ -703,7 +718,35 @@ export class Drafts {
     this.#db.prepare('UPDATE draft SET mirror_left = 1 WHERE id = ?').run(id)
   }
 
-  async #removeOldMirror(row: MirrorRemoval): Promise<'removed' | 'changed' | 'left' | 'absent'> {
+  #hasImapCleanup(row: DraftRow): boolean {
+    return Boolean(
+      this.#db
+        .prepare(`SELECT 1 FROM draft_cleanup_target r JOIN account a ON a.id = r.account_id
+          WHERE r.draft_id = ? AND r.account_id = ? AND a.kind = 'imap' LIMIT 1`)
+        .get(row.id, row.account_id),
+    )
+  }
+
+  #pauseImapCleanup(row: MirrorRemoval): void {
+    transaction(this.#db, () => {
+      this.#db
+        .prepare(`INSERT OR IGNORE INTO imap_draft_cleanup_pause
+          (account_id, provider_draft_id, mirror_hash, draft_id) VALUES (?, ?, ?, ?)`)
+        .run(row.account_id, row.provider_draft_id, row.mirror_hash, row.draft_id)
+      this.#clearRemoval(row)
+      this.#markMirrorLeft(row.draft_id)
+    })
+    this.#log?.log(
+      'warn',
+      'draft.mirror.paused',
+      { stage: 'remove' },
+      { accountId: row.account_id },
+    )
+  }
+
+  async #removeOldMirror(
+    row: MirrorRemoval,
+  ): Promise<'removed' | 'changed' | 'left' | 'absent' | 'retry'> {
     const pending = this.#db
       .prepare(`SELECT 1 FROM draft_mirror_removal
         WHERE account_id = ? AND provider_draft_id = ? AND draft_id = ? AND mirror_hash IS ?`)
@@ -711,9 +754,13 @@ export class Drafts {
     if (!pending) return 'removed'
     const api = this.#api(row.account_id)
     if (this.#isImap(row.account_id)) {
+      if (!api?.imap) return 'retry'
       const removed = await this.#removeImapMirror(api, row.provider_draft_id, row.mirror_hash)
-      this.#clearRemoval(row)
-      if (!removed) this.#markMirrorLeft(row.draft_id)
+      if (removed || !this.#row(row.draft_id)) {
+        this.#clearRemoval(row)
+      } else {
+        this.#pauseImapCleanup(row)
+      }
       return removed ? 'removed' : 'left'
     }
     // Older builds queued Gmail discard retries after deleting the local draft.
@@ -811,20 +858,32 @@ export class Drafts {
       .prepare(
         `SELECT id FROM draft WHERE mirror_dirty = 1 AND NOT EXISTS (
         SELECT 1 FROM outbox WHERE outbox.draft_id = draft.id AND outbox.status IN ('queued','dispatching','uncertain') AND released_at IS NULL
+      ) AND NOT EXISTS (
+        SELECT 1 FROM draft_cleanup_target r JOIN account a ON a.id = r.account_id
+        WHERE r.draft_id = draft.id AND r.account_id = draft.account_id AND a.kind = 'imap'
       ) ORDER BY updated_at DESC LIMIT 10`,
       )
       .all() as { id: string }[]
     await Promise.allSettled(pending.map(({ id }) => this.#push(id)))
+    // Rotate past failures so an offline account cannot monopolize cleanup.
     const removals = this.#db
-      .prepare('SELECT * FROM draft_mirror_removal LIMIT 20')
-      .all() as unknown as MirrorRemoval[]
+      .prepare(`SELECT rowid AS sequence, * FROM draft_mirror_removal
+        ORDER BY rowid <= ?, rowid LIMIT 20`)
+      .all(this.#lastCleanupRow) as unknown as (MirrorRemoval & { sequence: number })[]
+    this.#lastCleanupRow = removals.at(-1)?.sequence ?? 0
     await Promise.allSettled(
       removals.map((row) =>
         this.#withMirror(row.draft_id, async () => {
           const start = performance.now()
           try {
             const result = await this.#removeOldMirror(row)
-            this.#mirrorOutcome(row.account_id, 'remove', start)
+            if (result === 'retry') {
+              this.#mirrorOutcome(row.account_id, 'remove', start, {
+                err: new DraftError('IMAP account is unavailable for draft cleanup'),
+              })
+            } else if (result !== 'left') {
+              this.#mirrorOutcome(row.account_id, 'remove', start)
+            }
             return result
           } catch (err) {
             this.#mirrorOutcome(row.account_id, 'remove', start, { err })
@@ -1012,7 +1071,7 @@ export class Drafts {
     return Boolean(
       this.#db
         .prepare(
-          'SELECT 1 FROM draft_mirror_removal WHERE account_id = ? AND provider_draft_id = ?',
+          'SELECT 1 FROM draft_cleanup_target WHERE account_id = ? AND provider_draft_id = ?',
         )
         .get(accountId, providerId),
     )
@@ -1169,8 +1228,12 @@ export class Drafts {
 
   #queueMirrorRemoval(row: DraftRow, hash = this.#removalHash(row)) {
     this.#db
-      .prepare('INSERT OR IGNORE INTO draft_mirror_removal VALUES (?, ?, ?, ?)')
-      .run(row.account_id, row.provider_draft_id, hash, row.id)
+      .prepare(`INSERT OR IGNORE INTO draft_mirror_removal
+        (account_id, provider_draft_id, mirror_hash, draft_id)
+        SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (
+          SELECT 1 FROM imap_draft_cleanup_pause WHERE account_id = ?1 AND provider_draft_id = ?2
+        )`)
+      .run({ '1': row.account_id, '2': row.provider_draft_id, '3': hash, '4': row.id })
   }
 
   #removalHash(row: DraftRow): string | null {
@@ -1456,7 +1519,7 @@ export class Drafts {
       if (expectedRevision !== undefined && row.modseq !== expectedRevision)
         throw new DraftError('Draft changed. Review it before discarding.', 409)
       const pending = this.#db
-        .prepare('SELECT DISTINCT account_id FROM draft_mirror_removal WHERE draft_id = ?')
+        .prepare('SELECT DISTINCT account_id FROM draft_cleanup_target WHERE draft_id = ?')
         .all(id) as { account_id: string }[]
       const provider = this.#isImap(row.account_id) ? 'IMAP' : 'Gmail'
       const gmailDraftId =
@@ -1483,7 +1546,8 @@ export class Drafts {
         this.#db.prepare('DELETE FROM draft_mirror_removal WHERE draft_id = ?').run(id)
         if (removal)
           this.#db
-            .prepare('INSERT INTO draft_mirror_removal VALUES (?, ?, ?, ?)')
+            .prepare(`INSERT INTO draft_mirror_removal
+              (account_id, provider_draft_id, mirror_hash, draft_id) VALUES (?, ?, ?, ?)`)
             .run(removal.account_id, removal.provider_draft_id, removal.mirror_hash, id)
         this.#db.prepare('DELETE FROM draft WHERE id = ?').run(id)
         this.#store.recordChange('draft', id, 'delete')
@@ -1520,6 +1584,7 @@ export class Drafts {
         try {
           const outcome = await this.#removeOldMirror(removal)
           if (outcome === 'removed' || outcome === 'absent') providerRemoved = provider
+          else if (outcome === 'retry') retry = true
           else kept.add(provider)
         } catch (err) {
           this.#mirrorOutcome(row.account_id, 'remove', start, { err })
@@ -1554,16 +1619,18 @@ export class Drafts {
   }
 
   #push(id: string): Promise<void> {
+    const row = this.#row(id)
+    if (!row || this.#hasImapCleanup(row)) return Promise.resolve()
     const existing = this.#mirror.get(id)
     if (existing) return existing.then(() => {})
-    const pending = this.#pushOnce(id).finally(() => this.#mirror.delete(id))
+    const pending = this.#pushOnce(row).finally(() => this.#mirror.delete(id))
     this.#mirror.set(id, pending)
     return pending
   }
 
-  async #pushOnce(id: string): Promise<void> {
-    const row = this.#row(id)
-    if (!row || this.#hasActiveSend(id)) return
+  async #pushOnce(row: DraftRow): Promise<void> {
+    const id = row.id
+    if (this.#hasActiveSend(id)) return
     const start = performance.now()
     try {
       const api = this.#api(row.account_id)
@@ -1587,6 +1654,14 @@ export class Drafts {
       const remote = previous && api.getDraft ? await api.getDraft(previous) : undefined
       if (remote === null) throw new DraftError(MIRROR_CHANGED, 409)
       const diverged = remote && !this.#matchesMirror(row, remote)
+      const current = this.#row(id)
+      if (
+        !current ||
+        current.account_id !== row.account_id ||
+        current.provider_draft_id !== previous ||
+        this.#hasImapCleanup(current)
+      )
+        return
       const saved = await api.saveDraft({
         draftId: diverged ? undefined : (previous ?? undefined),
         raw,
