@@ -1,12 +1,13 @@
 import { filteringMigration } from '../mail/triage/filtering-migration.ts'
 import { historyMigration } from '../mail/triage/history-migration.ts'
 import { triageMigration } from '../mail/triage/migration.ts'
+import type { Db } from './database.ts'
+import { repairSenderNames } from './sender-name-migration.ts'
 
-export interface Migration {
+export type Migration = {
   version: number
   name: string
-  sql: string
-}
+} & ({ sql: string; apply?: never } | { sql?: never; apply: (db: Db) => void })
 
 /**
  * Append-only. Never edit a migration that has shipped; add a new one.
@@ -832,5 +833,10 @@ export const MIGRATIONS: readonly Migration[] = [
         create_input TEXT NOT NULL
       ) STRICT;
     `,
+  },
+  {
+    version: 28,
+    name: 'Decode stored sender display names',
+    apply: repairSenderNames,
   },
 ]
