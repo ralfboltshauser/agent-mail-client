@@ -837,18 +837,21 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 28,
     name: 'Persist refused IMAP draft cleanup',
     sql: `
-      ALTER TABLE draft_mirror_removal ADD COLUMN paused INTEGER NOT NULL DEFAULT 0
-        CHECK (paused IN (0, 1));
       CREATE INDEX draft_mirror_cleanup ON draft_mirror_removal (draft_id, account_id);
+      CREATE TABLE imap_draft_cleanup_pause (
+        account_id TEXT NOT NULL REFERENCES account (id) ON DELETE CASCADE,
+        provider_draft_id TEXT NOT NULL,
+        mirror_hash TEXT,
+        draft_id TEXT NOT NULL REFERENCES draft (id) ON DELETE CASCADE,
+        PRIMARY KEY (account_id, provider_draft_id)
+      ) STRICT;
+      CREATE INDEX imap_draft_cleanup_pause_draft
+        ON imap_draft_cleanup_pause (draft_id, account_id);
 
-      -- Older builds dropped the refused UID. Use the linked copy to preserve
-      -- the pause for existing AMC-written IMAP drafts with that warning.
-      INSERT OR IGNORE INTO draft_mirror_removal
-        (account_id, provider_draft_id, mirror_hash, draft_id, paused)
-      SELECT d.account_id, d.provider_draft_id, d.mirror_written_hash, d.id, 1
-      FROM draft d JOIN account a ON a.id = d.account_id
-      WHERE a.kind = 'imap' AND d.mirror_left = 1
-        AND d.provider_draft_id IS NOT NULL AND d.mirror_written_hash IS NOT NULL;
+      CREATE VIEW draft_cleanup_target AS
+        SELECT account_id, provider_draft_id, draft_id FROM draft_mirror_removal
+        UNION ALL
+        SELECT account_id, provider_draft_id, draft_id FROM imap_draft_cleanup_pause;
     `,
   },
 ]

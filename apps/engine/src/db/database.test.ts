@@ -171,38 +171,35 @@ describe('migrate', () => {
     }
   })
 
-  it('keeps warned IMAP drafts paused when upgrading from v27', () => {
+  it('keeps the v27 draft cleanup insert usable after upgrading', () => {
     const db = openDatabase(':memory:')
     try {
       migrate(db, { migrations: MIGRATIONS.filter(({ version }) => version <= 27) })
       db.exec(`
         INSERT INTO account (id, kind, address, credentials, created_at)
         VALUES ('account', 'imap', 'owner@example.test', x'00', 0);
-        INSERT INTO draft (id, account_id, provider_draft_id, mirror_written_hash, mirror_left,
-          last_author, updated_at, created_at)
-        VALUES ('warned', 'account', 'current-uid', 'expected-hash', 1, 'owner', 1, 1),
-               ('imported', 'account', 'imported-uid', NULL, 1, 'owner', 1, 1),
-               ('healthy', 'account', 'healthy-uid', 'expected-hash', 0, 'owner', 1, 1);
         INSERT INTO draft_mirror_removal (account_id, provider_draft_id, mirror_hash, draft_id)
-        VALUES ('account', 'previous-uid', 'queued-hash', 'healthy');
+        VALUES ('account', 'previous-uid', 'queued-hash', 'draft');
       `)
       expect(migrate(db)).toBe(latest)
+      db.exec(`
+        INSERT INTO draft_mirror_removal
+        VALUES ('account', 'rollback-uid', 'rollback-hash', 'draft');
+      `)
       expect(
         db.prepare('SELECT * FROM draft_mirror_removal ORDER BY provider_draft_id').all(),
       ).toEqual([
         {
           account_id: 'account',
-          draft_id: 'warned',
-          provider_draft_id: 'current-uid',
-          mirror_hash: 'expected-hash',
-          paused: 1,
+          draft_id: 'draft',
+          provider_draft_id: 'previous-uid',
+          mirror_hash: 'queued-hash',
         },
         {
           account_id: 'account',
-          draft_id: 'healthy',
-          provider_draft_id: 'previous-uid',
-          mirror_hash: 'queued-hash',
-          paused: 0,
+          draft_id: 'draft',
+          provider_draft_id: 'rollback-uid',
+          mirror_hash: 'rollback-hash',
         },
       ])
     } finally {
