@@ -19,7 +19,30 @@ const BASE_CSS = `
   :where(a:focus-visible) { outline: 2px solid currentColor; outline-offset: 2px; }
   ::selection { background: #333; color: #fff; }
   :where(blockquote) { margin: 0 0 0 .6em; padding-left: .8em; border-left: 2px solid #d4d4d4; color: #525252; }
+  details[data-amc-quoted-text] { margin-block: .75em; }
+  details[data-amc-quoted-text] > summary { cursor: pointer; font-size: .875em; }
 `
+
+const QUOTED_TEXT = [
+  'div#mail-editor-reference-message-container',
+  // Require a marked blockquote before folding the surrounding attribution.
+  'div.gmail_quote:has(> blockquote.gmail_quote)',
+  'blockquote.gmail_quote',
+  'blockquote[type="cite" i]',
+].join(', ')
+
+function collapseQuotedText(body: HTMLBodyElement) {
+  const doc = body.ownerDocument
+  for (const quote of body.querySelectorAll(QUOTED_TEXT)) {
+    if (quote.parentElement?.closest(QUOTED_TEXT)) continue
+    const disclosure = doc.createElement('details')
+    disclosure.setAttribute('data-amc-quoted-text', '')
+    const summary = doc.createElement('summary')
+    summary.textContent = 'Quoted text'
+    quote.replaceWith(disclosure)
+    disclosure.append(summary, quote)
+  }
+}
 
 export function sanitizeMessageHtml(html: string) {
   // WHOLE_DOCUMENT with RETURN_DOM returns the sanitized HTML root element.
@@ -98,6 +121,10 @@ export function messageDocument(clean: HTMLHtmlElement, remote: boolean) {
   // The reader owns scrolling at the viewport. A sender can still size and clip its
   // inner layout, but root/body overflow must not hide the rest of the message.
   root.style.setProperty('overflow', 'auto hidden', 'important')
-  root.querySelector('body')?.style.setProperty('overflow', 'visible', 'important')
+  const body = root.querySelector('body')
+  if (body) {
+    body.style.setProperty('overflow', 'visible', 'important')
+    collapseQuotedText(body)
+  }
   return `<!doctype html>${root.outerHTML}`
 }

@@ -193,11 +193,13 @@ function observeMessageFrame(
       update()
     })
   }
-  const onResource = (event: Event) => {
-    const tag = (event.target as Element | null)?.localName
-    if (tag !== 'img' && tag !== 'image') return
+  const onContentResize = () => {
     restartSizing()
     schedule()
+  }
+  const onResource = (event: Event) => {
+    const tag = (event.target as Element | null)?.localName
+    if (tag === 'img' || tag === 'image') onContentResize()
   }
   const onClick = (event: MouseEvent) => {
     if (event.type === 'auxclick' && event.button !== 1) return
@@ -219,6 +221,7 @@ function observeMessageFrame(
   observer.observe(frame, { box: 'border-box' })
   doc.addEventListener('load', onResource, true)
   doc.addEventListener('error', onResource, true)
+  doc.addEventListener('toggle', onContentResize, true)
   doc.addEventListener('click', onClick)
   doc.addEventListener('auxclick', onClick)
   doc.addEventListener('keydown', onKey)
@@ -231,6 +234,7 @@ function observeMessageFrame(
     observer.disconnect()
     doc.removeEventListener('load', onResource, true)
     doc.removeEventListener('error', onResource, true)
+    doc.removeEventListener('toggle', onContentResize, true)
     doc.removeEventListener('click', onClick)
     doc.removeEventListener('auxclick', onClick)
     doc.removeEventListener('keydown', onKey)

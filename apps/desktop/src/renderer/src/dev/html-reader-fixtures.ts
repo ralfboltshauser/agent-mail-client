@@ -69,7 +69,14 @@ export function htmlReaderFixture(id: string): string | null {
       </p>
       <p id="probe-translucent" style="background:#fff;color:rgba(0,0,0,.8)">
         Doors open at 9:45.
-      </p>`
+      </p>
+      <blockquote id="probe-ordinary-quote">The venue calls this the Garden Room.</blockquote>
+      <div id="mail-editor-reference-message-container">
+        <div><b>From:</b> Workshop team<br><b>Subject:</b> Saturday workshop</div>
+        ${'<p>Can you confirm when doors open?</p>'.repeat(8)}
+        <blockquote type="cite">Is the workshop still on Saturday?</blockquote>
+        <p id="probe-quote-end">Thanks for confirming.</p>
+      </div>`
     case 'thread-8:latest':
       return `<p>Paper mill newsletter</p>
         <img id="probe-held" width="120" height="120" src="${location.origin}${imagePath}?source=held">
