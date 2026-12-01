@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify'
+import { linkDestination } from './message-links'
 
 const BASE_CSS = `
   :where(html) { background: #fff; color: #1f1f1f;
@@ -42,7 +43,20 @@ export function sanitizeMessageHtml(html: string) {
     FORBID_ATTR: ['onerror', 'onload', 'onclick'],
   }) as HTMLHtmlElement
   // Before the parent attaches link handlers, the sandbox blocks links targeting new windows.
-  for (const link of clean.querySelectorAll('a, area')) link.setAttribute('target', '_blank')
+  for (const link of clean.querySelectorAll('a, area')) {
+    link.setAttribute('target', '_blank')
+    const url = linkDestination(link)
+    if (url) {
+      link.removeAttribute('aria-describedby')
+      link.setAttribute('aria-description', url.href)
+      // An empty title suppresses inherited browser tooltips from the email.
+      link.setAttribute('title', '')
+      for (const child of link.querySelectorAll('[title], title')) {
+        if (child.localName === 'title') child.remove()
+        else child.removeAttribute('title')
+      }
+    }
+  }
   const remoteUrl = /^\s*(?:https?:)?\/\//i
   const remoteCss = /url\(\s*["']?\s*(?:https?:)?\/\//i
   const hasRemote = [clean, ...clean.querySelectorAll('*')].some(

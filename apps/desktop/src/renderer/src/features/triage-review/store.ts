@@ -16,13 +16,14 @@ import {
   cardKey,
   type Decision,
   inboxMessageIds,
+  type PreparedPreview,
   type Preview,
   type ReviewAction,
   reviewError,
   type Session,
   sameTarget,
 } from './model'
-import { loadPreview } from './preview'
+import { loadPreparedPreview, loadPreview } from './preview'
 import { loadQueue, partitionQueue } from './queue'
 
 export class ReviewStore {
@@ -39,13 +40,13 @@ export class ReviewStore {
   #syncing: number | null = null
   #polling = false
   #listeners = new Set<() => void>()
-  #next: { batch: string; index: number; preview: Preview } | null = null
+  #next: { batch: string; index: number; preview: PreparedPreview } | null = null
   #api = getAmc()
   #smart: (SmartInboxApi & ReviewApi) | undefined = this.#api.smartInbox?.review
     ? { ...this.#api.smartInbox, ...this.#api.smartInbox.review }
     : undefined
   #view = {
-    card: null as Preview | null,
+    card: null as PreparedPreview | null,
     progress: '',
     busy: false,
     error: null as string | null,
@@ -304,7 +305,11 @@ export class ReviewStore {
     this.#save()
   }
 
-  async #display(generation: number, cached?: Preview, checkedQueue = false) {
+  async #display(
+    generation: number,
+    cached?: PreparedPreview,
+    checkedQueue = false,
+  ): Promise<void> {
     const session = this.#session
     if (!session || !this.#smart || !this.#active) return
     let notice = this.#view.notice
@@ -321,15 +326,19 @@ export class ReviewStore {
         )
       )
         continue
-      let preview: Preview | null | undefined = index === session.index ? cached : undefined
+      let preview: PreparedPreview | null | undefined = index === session.index ? cached : undefined
       if (!preview) {
         if (!this.#view.busy) this.#publish({ busy: true })
-        preview = await loadPreview(
+        const replicaVersion = this.#replicaVersion
+        preview = await loadPreparedPreview(
           this.#api,
           this.#smart,
           session.ids[index],
           this.#previewHistory(session.batch),
         )
+        if (generation !== this.#read) return
+        if (replicaVersion !== this.#replicaVersion)
+          return this.#display(generation, undefined, checkedQueue)
       }
       if (generation !== this.#read) return
       if (preview) {
@@ -361,7 +370,7 @@ export class ReviewStore {
     const generation = this.#read
     const replicaVersion = this.#replicaVersion
     if (!id || !this.#smart) return
-    void loadPreview(this.#api, this.#smart, id, this.#previewHistory(batch))
+    void loadPreparedPreview(this.#api, this.#smart, id, this.#previewHistory(batch))
       .then((preview) => {
         if (preview && generation === this.#read && replicaVersion === this.#replicaVersion)
           this.#next = { batch, index, preview }

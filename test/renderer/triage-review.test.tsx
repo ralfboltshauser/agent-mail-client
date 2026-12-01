@@ -209,6 +209,34 @@ it('shows the full selected message and keeps Space available for reading', asyn
   expect(within(pane).queryByText(/photographs came through beautifully/)).toBeNull()
 })
 
+it('waits for an incoming body and shows its phishing warning on the first review render', async () => {
+  const { adapter, first } = await fixture()
+  const readThread = adapter.api.thread.getMockImplementation()
+  adapter.api.thread.mockImplementation(async (id) => {
+    const detail = await readThread?.(id)
+    const message = detail?.messages.find((item) => item.id === first.messageId)
+    if (message) {
+      message.hasHtml = true
+      message.subject = 'Account suspension pending'
+    }
+    return detail ?? null
+  })
+  const body = deferred<string>()
+  adapter.api.messageHtml = vi.fn(() => body.promise)
+
+  await mount(adapter)
+  await open()
+  expect(adapter.api.messageHtml).toHaveBeenCalledWith(first.messageId)
+  expect(within(review()).queryByRole('article')).toBeNull()
+
+  await act(async () => {
+    body.resolve('<a href="https://outside.example/verify">Sign in to verify your account</a>')
+  })
+  const pane = within(review()).getByRole('article', { name: 'Account suspension pending' })
+  expect(within(pane).getByText('Potential phishing')).toBeTruthy()
+  expect(within(pane).getByText(/links to an unexpected domain/)).toBeTruthy()
+})
+
 it('retries the selected HTML with text available and ignores a late reply after advancing', async () => {
   const { adapter, first, low, setCards } = await fixture()
   const retry = deferred<string>()
@@ -231,6 +259,7 @@ it('retries the selected HTML with text available and ignores a late reply after
   await open()
   const pane = within(review()).getByRole('article', { name: firstSubject })
   expect(within(pane).getByText('Older representative full text')).toBeTruthy()
+  expect(within(pane).getByText('Phishing check incomplete')).toBeTruthy()
   expect(within(pane).queryByText(/approve the warm grey/)).toBeNull()
   expect(within(review()).getByText('Reply uses the latest message in this thread.')).toBeTruthy()
   expect(messageHtml).toHaveBeenCalledWith(selected.id)

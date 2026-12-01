@@ -55,6 +55,12 @@ The existing Organise journal is the authority for provider inverses. Do not use
 - Skip is local and undoable by restoring queue position. Reply opens the existing owner composer and holds position. Cancel, save or close returns to the same item with any draft preserved. On explicit Send, reuse Outbox cancellation within the existing send-Undo window. Advance when delivery is explicitly queued, link its Outbox ID, and record the handled watermark only after confirmed send. Delivered mail cannot be recalled. Surface that boundary and keep the composer send confirmation, review and no-send policy. No review key sends mail.
 - Use idempotent client action IDs for retries and reject stale revisions with a refresh/retry path. Disable repeat submission while pending. Queue may advance once the Engine has durably accepted intent, with a persistent error/Undo surface and a way to return to a failed card. Proof of an inverse is required before claiming it succeeded.
 
+### Phishing warnings in desktop review
+
+Desktop loads the candidate’s message body before showing its review card. A local check compares displayed link domains with their destinations and looks for account pressure combined with unexpected destinations. A match displays **Potential phishing** with the observed reasons. If the formatted body is unavailable, the reader shows that screening is incomplete and can check the result of a retry before displaying it. The warning belongs to the current message and has no provider writeback.
+
+The HTML and plain-text readers show the destination immediately on pointer hover and keyboard focus. AMC displays the canonical hostname and initial URL in the Desktop interface outside the email. Screening and preview do not visit links or resolve redirects.
+
 ### Filter out
 
 - **Filter out** moves the selected Thread's eligible incoming Inbox messages to the Account's **Filtered** Label. **Restore to Inbox** returns eligible messages. Both use verified Gmail label changes or exact IMAP UID MOVE or UIDPLUS COPY and UID EXPUNGE. The Engine journals each message and supports Undo.

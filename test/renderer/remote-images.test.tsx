@@ -60,7 +60,9 @@ function expectAllowed() {
   const frame = messageFrame()
   expect(frame.srcdoc).toContain(remoteCsp)
   expect(frame.srcdoc).toContain('https://mail.example/pixel.png')
-  expect(frame.srcdoc).toContain('<a href="https://mail.example/link" target="_blank">')
+  expect(frame.srcdoc).toContain(
+    '<a href="https://mail.example/link" target="_blank" aria-description="https://mail.example/link" title="">',
+  )
   expect(frame.srcdoc).toContain("form-action 'none'")
   expect(frame.srcdoc).not.toMatch(/<script|<form|<input|onerror=/)
   expect(frame.getAttribute('sandbox')).toBe('allow-same-origin')

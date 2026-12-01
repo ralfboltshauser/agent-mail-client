@@ -165,6 +165,11 @@ async function checkComposerKeyboard(wc, run) {
       }),
     'discard confirmation focus and active modal layer',
   )
+  // Exercise Escape after the native interaction has reached the open dialog.
+  await run(async () => {
+    const dialog = document.activeElement.closest('[role="dialog"]')
+    await Promise.allSettled(dialog.getAnimations().map((animation) => animation.finished))
+  })
   await press('Escape', 27)
   await expectFocus('from')
   await press('S', 83, commandShift)
@@ -230,6 +235,10 @@ async function main() {
     const run = (fn, ...args) =>
       wc.executeJavaScript(`(${fn})(${args.map((arg) => JSON.stringify(arg)).join(',')})`)
     const origin = server.resolvedUrls.local[0]
+    if (process.env.AMC_TRIAGE_READER_ONLY) {
+      await checkTriageReader(win, { origin, run, waitFor })
+      return
+    }
     await win.loadURL(new URL('?fixture=html-reader', origin).href)
 
     const selectThread = async (number, marker) => {
