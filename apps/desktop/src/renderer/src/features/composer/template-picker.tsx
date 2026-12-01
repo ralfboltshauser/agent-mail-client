@@ -12,6 +12,7 @@ import {
   saveTemplates,
   templateFields,
 } from './templates'
+import { useDraftValue } from './use-draft-value'
 
 export const TemplatePicker = memo(function TemplatePicker({
   editor,
@@ -29,6 +30,7 @@ export const TemplatePicker = memo(function TemplatePicker({
   const [selectedId, setSelectedId] = useState('')
   const [editing, setEditing] = useState<EmailTemplate | null>(null)
   const [error, setError] = useState('')
+  const [applySubject, setApplySubject] = useState(false)
   const id = useId()
   const inserted = useRef(false)
   const selected = templates.find(({ id }) => id === selectedId) ?? templates[0]
@@ -37,6 +39,7 @@ export const TemplatePicker = memo(function TemplatePicker({
     if (next) {
       setError('')
       setEditing(null)
+      setApplySubject(false)
       inserted.current = false
       try {
         setTemplates(readTemplates())
@@ -70,7 +73,9 @@ export const TemplatePicker = memo(function TemplatePicker({
     }
   }
 
-  const subject = includeSubject && !session.fields.subject.trim() ? (selected?.subject ?? '') : ''
+  const subjectIsBlank = useDraftValue(session, (draft) => open && !draft.fields.subject.trim())
+  const availableSubject = includeSubject && subjectIsBlank ? selected?.subject : undefined
+  const subject = applySubject ? (availableSubject ?? '') : ''
   const fields = selected ? templateFields(subject, selected.body) : []
 
   return (
@@ -111,7 +116,10 @@ export const TemplatePicker = memo(function TemplatePicker({
                   <select
                     className="h-9 rounded-md border border-input bg-background px-2 focus-visible:outline-ring"
                     value={selected.id}
-                    onChange={(event) => setSelectedId(event.target.value)}
+                    onChange={(event) => {
+                      setSelectedId(event.target.value)
+                      setApplySubject(false)
+                    }}
                   >
                     {templates.map(({ id, name }) => (
                       <option key={id} value={id}>
@@ -148,6 +156,17 @@ export const TemplatePicker = memo(function TemplatePicker({
                     setOpen(false)
                   }}
                 >
+                  {availableSubject && (
+                    <label className="flex items-start gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={applySubject}
+                        onChange={(event) => setApplySubject(event.target.checked)}
+                      />
+                      <span>Use subject: {availableSubject}</span>
+                    </label>
+                  )}
                   {fields.map((field, index) => (
                     <label
                       key={field}

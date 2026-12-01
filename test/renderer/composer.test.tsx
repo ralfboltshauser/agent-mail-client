@@ -727,6 +727,23 @@ it('reuses a saved template in a reply without replacing existing draft content'
       target: { value: 'Following up on {{Project}}.\nCan we meet this week?' },
     })
     await act(async () => fireEvent.click(picker.getByRole('button', { name: 'Save template' })))
+    const original = await adapter.api.composeDraft('draft-1')
+    const checkbox = () => picker.queryByRole('checkbox', { name: /Use subject/ })
+    expect(checkbox()).toBeTruthy()
+    adapter.api.composeDraft.mockResolvedValueOnce({
+      ...original,
+      revision: original.revision + 1,
+      subject: 'Subject from sync',
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(1500))
+    expect(checkbox()).toBeNull()
+    adapter.api.composeDraft.mockResolvedValueOnce({
+      ...original,
+      revision: original.revision + 2,
+      subject: '',
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(1500))
+    fireEvent.click(picker.getByRole('checkbox', { name: /Use subject/ }))
     const insert = picker.getByRole('button', { name: 'Insert template' })
     await act(async () => fireEvent.click(insert))
     expect(editor.textContent).toBe('')
@@ -763,6 +780,17 @@ it('reuses a saved template in a reply without replacing existing draft content'
     const originalSubject = replySubject.value
     picker = await openTemplates(reply)
     const project = picker.getByRole('textbox', { name: 'Project' })
+    const upload = vi.spyOn(adapter.api, 'addComposeAttachment')
+    const file = Object.assign(new File(['image'], 'example.png', { type: 'image/png' }), {
+      arrayBuffer: async () => new Uint8Array([1]).buffer,
+    })
+    await act(async () =>
+      fireEvent.paste(project, {
+        clipboardData: { files: [file] },
+      }),
+    )
+    expect(upload).not.toHaveBeenCalled()
+    expect(picker.queryByRole('checkbox', { name: /Use subject/ })).toBeNull()
     await act(async () => fireEvent.keyDown(project, { key: 'Enter', metaKey: true }))
     expect(send).not.toHaveBeenCalled()
     fireEvent.change(project, { target: { value: 'Birch' } })

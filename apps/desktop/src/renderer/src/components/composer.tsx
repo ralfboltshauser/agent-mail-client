@@ -293,12 +293,16 @@ export function Composer({
       <section
         aria-label="Message"
         className="min-h-0 overflow-auto"
-        onDragOver={(event) => event.preventDefault()}
+        onDragOver={(event) => {
+          if (event.currentTarget.contains(event.target as Node)) event.preventDefault()
+        }}
         onDrop={(event) => {
+          if (!event.currentTarget.contains(event.target as Node)) return
           event.preventDefault()
           if (!discardedElsewhere) addAttachments(Array.from(event.dataTransfer.files))
         }}
         onPasteCapture={(event) => {
+          if (!event.currentTarget.contains(event.target as Node)) return
           const files = Array.from(event.clipboardData.files)
           if (files.length) {
             event.preventDefault()
