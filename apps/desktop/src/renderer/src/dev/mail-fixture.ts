@@ -585,7 +585,7 @@ export function createMailFixture(scenario: string) {
           <p>The spring sample books are ready. Below are the stocks available for your next proof.</p>
           <ul>${Array.from({ length: 35 }, (_, i) => `<li>Sample ${i + 1} · uncoated paper</li>`).join('')}</ul>
           <p id="triage-last">Order the proof by Thursday to meet the print date.</p>
-          <a id="triage-link" href="https://example.test/paper">View sample options</a>`
+          <a id="triage-link" href="https://example.test/paper">https://paper-mill.example/samples</a>`
       }
       return htmlReader ? htmlReaderFixture(id) : null
     },

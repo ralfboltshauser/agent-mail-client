@@ -1,6 +1,13 @@
 import type { InboxSender } from '@amc/protocol'
+import { recordCaughtFailure } from '@/lib/failure'
 import type { AmcApi, SmartInboxApi } from '../../../../shared/api'
-import { type Candidate, cardKey, type Preview, type ReviewAction } from './model'
+import {
+  type Candidate,
+  cardKey,
+  type PreparedPreview,
+  type Preview,
+  type ReviewAction,
+} from './model'
 
 export async function lookupCandidate(
   smart: SmartInboxApi,
@@ -54,6 +61,27 @@ export async function loadPreview(
     sender: reviewSender(candidate, detail.thread.inboxSender),
     replyTargetId: latest && (latest.from?.address || latest.replyTo.length) ? latest.id : null,
   } satisfies Preview
+}
+
+export async function loadPreparedPreview(
+  api: AmcApi,
+  smart: SmartInboxApi,
+  id: Candidate['id'],
+  history: ReviewAction[],
+): Promise<PreparedPreview | null> {
+  const preview = await loadPreview(api, smart, id, history)
+  if (!preview) return null
+  const message = preview.detail.messages.find((item) => item.id === preview.messageId)
+  if (!message) return null
+
+  const unavailable = (error: unknown) => {
+    recordCaughtFailure(error)
+    return null
+  }
+  const html = message.hasHtml ? await api.messageHtml(message.id).catch(unavailable) : null
+  const text =
+    message.bodyText ?? (html ? null : await api.messageText(message.id).catch(unavailable))
+  return { ...preview, preparedBody: { html, text } }
 }
 
 export function reviewSender(card: Candidate, sender: InboxSender | undefined) {

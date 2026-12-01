@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { dispatchMessageKeydown } from '@/hooks/use-hotkeys'
 import { getAmc } from '@/lib/amc'
+import { bindLinkPreview, linkDestination } from './message-links'
 
 export const MIN_HTML_BODY_HEIGHT = 120
 const MAX_AUTO_SIZE_PASSES = 6
@@ -204,13 +205,14 @@ function observeMessageFrame(
     if (!link) return
     event.preventDefault()
     if (frame.closest('[inert]')) return
-    const href = link.getAttribute('href') ?? link.getAttribute('xlink:href') ?? ''
-    if (/^(https?|mailto):/i.test(href)) void getAmc().openExternal(href)
+    const destination = linkDestination(link)
+    if (destination) void getAmc().openExternal(destination.href)
   }
   const onKey = (event: KeyboardEvent) => {
     if (!frame.closest('[inert]')) dispatchMessageKeydown(frame, event)
   }
 
+  const unbindLinkPreview = bindLinkPreview(doc, frame)
   update()
   const observer = new ResizeObserver(schedule)
   observer.observe(body, { box: 'border-box' })
@@ -222,6 +224,7 @@ function observeMessageFrame(
   doc.addEventListener('keydown', onKey)
   return () => {
     active = false
+    unbindLinkPreview()
     if (fitted) root.style.setProperty('zoom', senderZoom, senderZoomPriority)
     if (fallbackHeight !== undefined) root.style.setProperty('overflow-y', 'hidden', 'important')
     if (pendingFrame !== undefined) window.cancelAnimationFrame(pendingFrame)

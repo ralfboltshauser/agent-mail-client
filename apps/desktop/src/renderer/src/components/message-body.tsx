@@ -1,5 +1,5 @@
 import { ImageOff } from 'lucide-react'
-import { memo, useLayoutEffect, useMemo, useState } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
@@ -10,6 +10,7 @@ import {
 import { getAmc } from '@/lib/amc'
 import { messageDocument, sanitizeMessageHtml } from './html-message-document'
 import { applyMessageDarkAppearance, MESSAGE_DARK_CANVAS } from './message-dark-appearance'
+import { bindLinkPreview, messageDestination, messageUrlPattern } from './message-links'
 import { MIN_HTML_BODY_HEIGHT, useMessageFrame } from './use-message-frame'
 
 export function HtmlBodySkeleton({ decorative = false }: { decorative?: boolean }) {
@@ -130,6 +131,11 @@ export const HtmlBody = memo(function HtmlBody({
 /** Plain-text bodies: keep line breaks, linkify URLs, fold quoted history. */
 export const TextBody = memo(function TextBody({ text }: { text: string }) {
   const [showQuoted, setShowQuoted] = useState(false)
+  const body = useRef<HTMLDivElement>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Clear the preview when link segments change.
+  useLayoutEffect(() => {
+    if (body.current) return bindLinkPreview(body.current, body.current)
+  }, [text, showQuoted])
   const lines = text.split('\n')
   const quoteStart = lines.findIndex(
     (l, i) =>
@@ -138,7 +144,10 @@ export const TextBody = memo(function TextBody({ text }: { text: string }) {
   )
   const visible = quoteStart > 0 && !showQuoted ? lines.slice(0, quoteStart) : lines
   return (
-    <div className="max-w-[65ch] select-text wrap-anywhere whitespace-pre-wrap text-sm leading-[1.7] text-foreground/95">
+    <div
+      ref={body}
+      className="max-w-[65ch] select-text wrap-anywhere whitespace-pre-wrap text-sm leading-[1.7] text-foreground/95"
+    >
       {linkify(visible.join('\n').trimEnd())}
       {quoteStart > 0 && !showQuoted && (
         <button
@@ -155,23 +164,23 @@ export const TextBody = memo(function TextBody({ text }: { text: string }) {
 })
 
 function linkify(text: string): React.ReactNode[] {
-  const parts = text.split(/(https?:\/\/[^\s<>"')\]]+)/g)
-  return parts.map((part, i) =>
-    /^https?:\/\//.test(part) ? (
+  return text.split(messageUrlPattern).map((part, index) => {
+    const destination = index % 2 === 1 ? messageDestination(part) : null
+    if (!destination) return part
+    return (
       <a
         // biome-ignore lint/suspicious/noArrayIndexKey: positional text segments
-        key={i}
-        href={part}
+        key={index}
+        href={destination.href}
+        aria-description={destination.href}
         className="text-primary underline underline-offset-2"
-        onClick={(e) => {
-          e.preventDefault()
-          void getAmc().openExternal(part)
+        onClick={(event) => {
+          event.preventDefault()
+          void getAmc().openExternal(destination.href)
         }}
       >
         {part}
       </a>
-    ) : (
-      part
-    ),
-  )
+    )
+  })
 }

@@ -33,6 +33,10 @@ export async function checkTriageReader(win, { origin, run, waitFor }) {
   const frameReady = () =>
     run(() => Boolean(document.querySelector('[data-review-message] [data-reader-html-ready]')))
   await waitFor(frameReady, 'triage HTML rendered by default')
+  assert.match(
+    await run(() => document.querySelector('[data-review-message]').textContent),
+    /Potential phishing.*different domain/,
+  )
   const geometry = () =>
     run(() => {
       const pane = document.querySelector('[data-review-message]')
@@ -93,11 +97,32 @@ export async function checkTriageReader(win, { origin, run, waitFor }) {
       return document.activeElement === frame
     })
   assert.ok(await focusLink())
+  const destination = () =>
+    run(() => document.querySelector('[data-message-link-preview] bdi')?.textContent)
+  assert.equal(await destination(), 'https://example.test/paper')
+  await capture('triage-link-preview')
   await press('Tab', 'Tab', 9)
   await waitFor(
     () => run(() => Boolean(document.activeElement.closest('[aria-label="Triage decisions"]'))),
     'Tab exits the message into the decision controls',
   )
+  assert.equal(await destination(), undefined)
+  const hoverPoint = await run(() => {
+    const frame = document.querySelector('[data-review-message] iframe')
+    const link = frame.contentDocument.getElementById('triage-link').getBoundingClientRect()
+    const bounds = frame.getBoundingClientRect()
+    return {
+      x: Math.round(bounds.left + frame.clientLeft + link.left + link.width / 2),
+      y: Math.round(bounds.top + frame.clientTop + link.top + link.height / 2),
+    }
+  })
+  await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...hoverPoint })
+  await waitFor(
+    async () => (await destination()) === 'https://example.test/paper',
+    'hover destination',
+  )
+  await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+  await waitFor(async () => !(await destination()), 'hide destination after pointer leaves')
   await press('Tab', 'Tab', 9, 8)
   await waitFor(
     () =>

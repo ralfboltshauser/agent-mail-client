@@ -3,7 +3,7 @@ import { type ReactNode, useId, useLayoutEffect, useRef } from 'react'
 import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
 import { activeBuckets, threadBucketKey, useBucketCatalog, useBucketName } from '@/data/buckets'
-import type { Preview } from './model'
+import type { PreparedPreview } from './model'
 import { ReviewMessage } from './review-message'
 
 export interface ReviewControls {
@@ -21,7 +21,7 @@ export function ReviewCard({
   status,
   children,
 }: {
-  card: Preview | null
+  card: PreparedPreview | null
   controls: ReviewControls
   onMessageKey: (event: KeyboardEvent, frame: HTMLIFrameElement) => void
   status: ReactNode

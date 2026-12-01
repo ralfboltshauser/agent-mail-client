@@ -3,7 +3,7 @@ import { MessageAttachments } from '@/features/thread-reader/message-attachments
 import { MessageContent } from '@/features/thread-reader/message-content'
 import { messageKeydownEvent } from '@/hooks/use-hotkeys'
 import { fullDate } from '@/lib/format'
-import type { Preview } from './model'
+import type { PreparedPreview } from './model'
 import { ReviewAvatar } from './review-avatar'
 
 export function ReviewMessage({
@@ -11,7 +11,7 @@ export function ReviewMessage({
   accountAddress,
   onMessageKey,
 }: {
-  card: Preview
+  card: PreparedPreview
   accountAddress: string
   onMessageKey: (event: KeyboardEvent, frame: HTMLIFrameElement) => void
 }) {
@@ -84,7 +84,7 @@ export function ReviewMessage({
         </header>
         {message && (
           <div key={JSON.stringify([accountId, messageId])}>
-            <MessageContent message={message} />
+            <MessageContent message={message} preparedBody={card.preparedBody} />
             <MessageAttachments message={message} />
           </div>
         )}

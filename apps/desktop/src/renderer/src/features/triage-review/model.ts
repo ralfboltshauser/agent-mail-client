@@ -16,6 +16,10 @@ export type Preview = Candidate & {
   sender: InboxSender | null
   replyTargetId: string | null
 }
+export type PreparedPreview = Preview & {
+  preparedBody: { html: string | null; text: string | null }
+}
+
 export type Decision =
   | { kind: 'sender'; input: SenderDecision }
   | { kind: 'filter'; input: FilterReviewInput }

@@ -1,5 +1,6 @@
 import { INLINE_IMAGE_TYPES } from '@amc/composer'
 import type { AttachmentSummary } from '@amc/protocol'
+import { TriangleAlert } from 'lucide-react'
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { HtmlBody, HtmlBodySkeleton, TextBody } from '@/components/message-body'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -10,18 +11,45 @@ import { getAmc } from '@/lib/amc'
 import { recordCaughtFailure } from '@/lib/failure'
 import type { ReplicaThreadMessage } from '../../../../shared/api'
 import { cachedHtmlQuery, htmlSourceKey, readerTextQuery } from './body-queries'
+import { phishingSignals } from './phishing-screen'
+
+type PreparedBody = { html: string | null; text: string | null }
+
+function PhishingNotice({ reasons, incomplete }: { reasons: string[]; incomplete: boolean }) {
+  if (!reasons.length && !incomplete) return null
+  return (
+    <div className="mb-3 flex items-start gap-2 rounded-md border border-amber-600/50 bg-amber-500/10 px-3 py-2 text-sm">
+      <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+      <div>
+        <p className="font-semibold">
+          {reasons.length ? 'Potential phishing' : 'Phishing check incomplete'}
+        </p>
+        {reasons.map((reason) => (
+          <p key={reason}>{reason}</p>
+        ))}
+        {incomplete && reasons.length > 0 && (
+          <p>Part of the message was unavailable for screening.</p>
+        )}
+        <p>Check the sender and link destinations before opening links.</p>
+      </div>
+    </div>
+  )
+}
 
 function useBodyRequest(
   key: object | null,
   load: () => Promise<string | null>,
   enabled: boolean,
-  supplied: string | null = null,
+  supplied?: string | null,
 ) {
-  const [result, setResult] = useState(() => ({ key: null as object | null, value: supplied }))
+  const [result, setResult] = useState(() => ({
+    key: null as object | null,
+    value: supplied ?? null,
+  }))
   const pending = useRef(new Map<object, Promise<string | null>>())
   const start = useEffectEvent(load)
 
-  if (supplied !== null && (result.key !== key || result.value !== supplied)) {
+  if (supplied !== undefined && (result.key !== key || result.value !== supplied)) {
     setResult({ key, value: supplied })
   }
   const settled = key !== null && result.key === key
@@ -97,15 +125,17 @@ export function MessageContent({
   message,
   darkAppearance = false,
   onHtmlAvailable,
+  preparedBody,
 }: {
   message: ReplicaThreadMessage
+  preparedBody?: PreparedBody
   darkAppearance?: boolean
   onHtmlAvailable?: (available: boolean) => void
 }) {
   const { id, bodyText, hasHtml } = message
   const engineUrl = useSyncField((status) => status?.engineUrl ?? null)
   const parts = hasHtml ? inlineImages(message.attachments) : []
-  const localHtml = hasHtml ? cachedHtmlQuery(engineUrl, message) : null
+  const localHtml = hasHtml && !preparedBody ? cachedHtmlQuery(engineUrl, message) : null
   // Join the speculative read only when there is one to adopt. Other messages can
   // use the normal HTML read, which checks SQLite before asking the Engine.
   const [preparedHtmlKey] = useState(() =>
@@ -113,7 +143,7 @@ export function MessageContent({
   )
   const preparedHtml = localHtml?.key === preparedHtmlKey ? localHtml : null
   const { snapshot: cachedHtml } = useReplicaState(preparedHtml)
-  const rawHtml = cachedHtml.data ?? null
+  const rawHtml = preparedBody ? preparedBody.html : (cachedHtml.data ?? null)
   const readyHtml = rawHtml && (!parts.length || !/src=["']cid:/i.test(rawHtml)) ? rawHtml : null
   const source = hasHtml ? htmlSourceKey(message) : null
   const [htmlAttempt, setHtmlAttempt] = useState(0)
@@ -125,29 +155,54 @@ export function MessageContent({
     htmlKey,
     async () => embedInlineImages(rawHtml ?? (await getAmc().messageHtml(id)), parts),
     hasHtml && (!preparedHtml || cachedHtml.state !== 'first-load') && readyHtml === null,
-    readyHtml,
+    preparedBody && !rawHtml && htmlAttempt === 0 ? null : (readyHtml ?? undefined),
   )
   // If lookahead missed the HTML cache, the already available text can be read
   // while the selected reader fetches HTML. A warm hit can render HTML directly.
-  const showText = !hasHtml || html.hasResult || (preparedHtml !== null && cachedHtml.data === null)
-  const needsText = bodyText === null && showText && !html.value
+  const htmlValue = preparedBody && !html.settled ? null : html.value
+  const showHtmlRetry = hasHtml && html.hasResult && (!preparedBody || !rawHtml)
+  const showText = !hasHtml || showHtmlRetry || (preparedHtml !== null && cachedHtml.data === null)
+  const suppliedText = bodyText ?? preparedBody?.text ?? null
+  const needsText = suppliedText === null && showText && !htmlValue
   const { snapshot: deferred, refresh } = useReplicaState(
     needsText ? readerTextQuery(engineUrl, message) : null,
   )
-  const text = bodyText ?? deferred.data
+  const text = suppliedText ?? deferred.data
   const settled = deferred.state === 'first-error' || deferred.state === 'empty-success'
   const [lastText, setLastText] = useState<string | null>(null)
   if (text !== undefined && text !== lastText) setLastText(text)
-  const visibleText = text === undefined && !settled ? lastText : text
+  const visibleText = text === undefined && !settled && !preparedBody ? lastText : text
   const [reserveTextSpace] = useState(bodyText === null)
-  const htmlAvailable = hasHtml && Boolean(html.value)
+  const htmlAvailable = hasHtml && Boolean(htmlValue)
   useLayoutEffect(() => onHtmlAvailable?.(htmlAvailable), [htmlAvailable, onHtmlAvailable])
 
-  if (hasHtml && html.value) {
+  const screenedHtml = rawHtml ?? htmlValue
+  const reasons = useMemo(
+    () =>
+      preparedBody
+        ? phishingSignals(
+            message.subject ?? '',
+            message.from?.address,
+            screenedHtml,
+            visibleText ?? null,
+          )
+        : [],
+    [preparedBody, message.subject, message.from?.address, screenedHtml, visibleText],
+  )
+  const notice = preparedBody && (
+    <PhishingNotice reasons={reasons} incomplete={hasHtml ? !screenedHtml : visibleText == null} />
+  )
+
+  if (hasHtml && htmlValue) {
     const senderKey = senderPreferenceKey(message.accountId, message.from?.address ?? null)
-    return <HtmlBody html={html.value} senderKey={senderKey} darkAppearance={darkAppearance} />
+    return (
+      <>
+        {notice}
+        <HtmlBody html={htmlValue} senderKey={senderKey} darkAppearance={darkAppearance} />
+      </>
+    )
   }
-  if ((visibleText != null && showText) || settled || (hasHtml && html.hasResult)) {
+  if ((visibleText != null && showText) || settled || showHtmlRetry) {
     return (
       <div
         className={reserveTextSpace ? 'min-h-11' : undefined}
@@ -157,7 +212,8 @@ export function MessageContent({
             : undefined
         }
       >
-        {hasHtml && html.hasResult && (
+        {notice}
+        {showHtmlRetry && (
           <button
             type="button"
             className="min-h-8 text-sm underline"
@@ -179,10 +235,17 @@ export function MessageContent({
     )
   }
 
-  if (hasHtml) return <HtmlBodySkeleton />
+  if (hasHtml)
+    return (
+      <>
+        {notice}
+        <HtmlBodySkeleton />
+      </>
+    )
 
   return (
     <div className="min-h-11 py-2" aria-busy="true" data-reader-body-pending="">
+      {notice}
       <Skeleton className="h-3 w-3/4" />
     </div>
   )
