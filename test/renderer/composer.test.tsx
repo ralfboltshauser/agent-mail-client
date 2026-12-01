@@ -706,3 +706,75 @@ it('keeps an uncommitted recipient visible until the user chooses Close', async 
   expect(screen.queryByRole('dialog', { name: 'Compose' })).toBeNull()
   expect(adapter.api.saveCompose).not.toHaveBeenCalled()
 })
+
+it('reuses a saved template in a reply without replacing existing draft content', async () => {
+  const { adapter, dialog, editor, subject } = await openComposer()
+  const send = vi.spyOn(adapter.api, 'sendDraft')
+  const openTemplates = async (composer: ReturnType<typeof within>) => {
+    await act(async () => fireEvent.click(composer.getByRole('button', { name: 'Templates' })))
+    return within(screen.getByRole('dialog', { name: 'Email templates' }))
+  }
+  try {
+    let picker = await openTemplates(dialog)
+    await act(async () => fireEvent.click(picker.getByRole('button', { name: 'New template' })))
+    fireEvent.change(picker.getByRole('textbox', { name: 'Name' }), {
+      target: { value: 'Project follow-up' },
+    })
+    fireEvent.change(picker.getByRole('textbox', { name: 'Subject for new messages' }), {
+      target: { value: 'Follow-up on {{Project}}' },
+    })
+    fireEvent.change(picker.getByRole('textbox', { name: 'Message' }), {
+      target: { value: 'Following up on {{Project}}.\nCan we meet this week?' },
+    })
+    await act(async () => fireEvent.click(picker.getByRole('button', { name: 'Save template' })))
+    const insert = picker.getByRole('button', { name: 'Insert template' })
+    await act(async () => fireEvent.click(insert))
+    expect(editor.textContent).toBe('')
+    fireEvent.change(picker.getByRole('textbox', { name: 'Project' }), {
+      target: { value: '<b>Orchard</b>' },
+    })
+    await act(async () => fireEvent.click(insert))
+    expect(editor.textContent).toBe('Following up on <b>Orchard</b>.Can we meet this week?')
+    expect(editor.querySelectorAll('p')).toHaveLength(2)
+    expect(editor.querySelector('b')).toBeNull()
+    expect(subject.value).toBe('Follow-up on <b>Orchard</b>')
+    expect(send).not.toHaveBeenCalled()
+    await act(async () =>
+      fireEvent.click(dialog.getByRole('button', { name: 'Minimise and save draft' })),
+    )
+
+    await act(async () => fireEvent.keyDown(listbox(), { key: 'r' }))
+    const reply = within(screen.getByRole('region', { name: 'Reply draft' }))
+    const replyEditor = reply.getByRole('textbox', { name: 'Message body' })
+    await act(async () =>
+      fireEvent.paste(replyEditor, {
+        clipboardData: {
+          getData: (type: string) => (type === 'text/plain' ? 'Existing reply text' : ''),
+          files: [],
+        },
+      }),
+    )
+    expect(replyEditor.textContent).toBe('Existing reply text')
+    const replyLabel = reply.getByText('Reply', { exact: true })
+    const addressing = replyLabel.closest('summary')
+    const recipient = addressing?.textContent
+    await act(async () => fireEvent.click(replyLabel))
+    const replySubject = reply.getByRole<HTMLInputElement>('textbox', { name: 'Subject' })
+    const originalSubject = replySubject.value
+    picker = await openTemplates(reply)
+    const project = picker.getByRole('textbox', { name: 'Project' })
+    await act(async () => fireEvent.keyDown(project, { key: 'Enter', metaKey: true }))
+    expect(send).not.toHaveBeenCalled()
+    fireEvent.change(project, { target: { value: 'Birch' } })
+    await act(async () => fireEvent.click(picker.getByRole('button', { name: 'Insert template' })))
+    expect(reply.getByRole('textbox', { name: 'Message body' })).toBe(replyEditor)
+    expect(replyEditor.textContent).toContain('Existing reply text')
+    expect(replyEditor.textContent).toContain('Following up on Birch.')
+    expect(addressing?.textContent).toBe(recipient)
+    expect(replySubject.value).toBe(originalSubject)
+    expect(adapter.api.stageComposeBody).toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    localStorage.removeItem('amc.email-templates.v1')
+  }
+})

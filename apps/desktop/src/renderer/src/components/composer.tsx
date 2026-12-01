@@ -20,6 +20,7 @@ import {
   type RecipientFocus,
   SubjectField,
 } from '@/features/composer/header-fields'
+import { TemplatePicker } from '@/features/composer/template-picker'
 import { useComposerSession } from '@/features/composer/use-composer-session'
 import { useDraftValue } from '@/features/composer/use-draft-value'
 import { getAmc } from '@/lib/amc'
@@ -210,7 +211,8 @@ export function Composer({
 
   const keyboard: Pick<ComponentProps<'div'>, 'onKeyDownCapture' | 'onKeyDown'> = {
     onKeyDownCapture: (event) => {
-      if (event.nativeEvent.isComposing) return
+      if (event.nativeEvent.isComposing || !event.currentTarget.contains(event.target as Node))
+        return
       if (event.metaKey && event.shiftKey && !event.ctrlKey && !event.altKey) {
         const binding = `mod+shift+${event.key.toLowerCase()}`
         const field = (
@@ -253,7 +255,12 @@ export function Composer({
       }
     },
     onKeyDown: (event) => {
-      if (!event.nativeEvent.isComposing && event.metaKey && event.key === 'Enter') {
+      if (
+        !event.nativeEvent.isComposing &&
+        event.currentTarget.contains(event.target as Node) &&
+        event.metaKey &&
+        event.key === 'Enter'
+      ) {
         event.preventDefault()
         event.stopPropagation()
         if (!discardedElsewhere && !presentation?.switching) send()
@@ -314,7 +321,16 @@ export function Composer({
             headerFields
           )}
           <ComposerEditor editor={editor} locked={locked} />
-          <ComposerToolbar editor={editor} />
+          <ComposerToolbar editor={editor}>
+            {!discardedElsewhere && (
+              <TemplatePicker
+                editor={editor}
+                session={session}
+                includeSubject={draft.threadId === null}
+                locked={locked}
+              />
+            )}
+          </ComposerToolbar>
           <DraftDetails session={session} onRemove={remove} />
           {signature !== null && (
             <SignatureEditor initialSignature={signature} onSave={saveSignature} />

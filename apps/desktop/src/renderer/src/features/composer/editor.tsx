@@ -10,7 +10,7 @@ import {
   useEditorState,
 } from '@tiptap/react'
 import { Bold, Italic, List } from 'lucide-react'
-import { memo, useEffect, useState } from 'react'
+import { memo, type ReactNode, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { getAmc } from '@/lib/amc'
 import { recordCaughtFailure } from '@/lib/failure'
@@ -74,8 +74,10 @@ export function useComposerEditor({ id, doc }: DraftSession, inline = false) {
 
 export const ComposerToolbar = memo(function ComposerToolbar({
   editor,
+  children,
 }: {
   editor: Editor | null
+  children?: ReactNode
 }) {
   const formats = useEditorState({
     editor,
@@ -115,6 +117,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
       >
         <List />
       </Button>
+      {children}
     </fieldset>
   )
 })
