@@ -148,6 +148,22 @@ export function useComposerSession(draft: ComposeDraft, onDiscarded: (dirty: boo
     }
   }
 
+  const saveBeforeSwitching = async () => {
+    if (submitting.current || uploadInFlight.current || request.current || discardReview.current)
+      return false
+    setSubmitting(true)
+    try {
+      await session.whenSaved()
+      if (session.dirty) await session.save()
+      return true
+    } catch (cause) {
+      saveError(cause)
+      return false
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   const reload = useCallback(async () => {
     if (submitting.current || uploadInFlight.current || request.current || discardReview.current)
       return
@@ -315,6 +331,7 @@ export function useComposerSession(draft: ComposeDraft, onDiscarded: (dirty: boo
     closeDiscard,
     discard,
     minimise,
+    saveBeforeSwitching,
     keepAsNew,
     reload,
     send,

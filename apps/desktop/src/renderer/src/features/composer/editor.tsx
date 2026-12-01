@@ -46,7 +46,7 @@ function InlinePreview({ draftId, src, alt }: { draftId: string; src: string; al
   )
 }
 
-export function useComposerEditor({ id, doc }: DraftSession) {
+export function useComposerEditor({ id, doc }: DraftSession, inline = false) {
   return useEditor({
     shouldRerenderOnTransaction: false,
     extensions: [
@@ -62,7 +62,7 @@ export function useComposerEditor({ id, doc }: DraftSession) {
     ],
     editorProps: {
       attributes: {
-        class: 'amc-compose-editor min-h-36 outline-none',
+        class: `amc-compose-editor ${inline ? 'min-h-16' : 'min-h-36'} outline-none`,
         'aria-label': 'Message body',
         'aria-keyshortcuts': ariaShortcut(composeFieldShortcuts.body),
         role: 'textbox',

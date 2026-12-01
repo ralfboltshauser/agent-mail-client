@@ -36,11 +36,14 @@ export function MailPanes({
   inbox,
   ids,
   selectedId,
+  replyDraftThreadId,
+  parkedReplies,
   notification,
   onSelect,
   onOpenThread,
   move,
   readerToolbar,
+  readerFooter,
   expanded,
   compact,
   listRef,
@@ -56,11 +59,14 @@ export function MailPanes({
   inbox?: InboxNavigation
   ids: readonly string[] | undefined
   selectedId: string | null
+  replyDraftThreadId: string | null
+  parkedReplies: ReadonlyMap<string, string>
   notification: ThreadSummary | null
   onSelect: (id: string) => void
   onOpenThread: () => void
   move: (delta: number) => void
   readerToolbar: ReactNode
+  readerFooter: ReactNode
   expanded: boolean
   compact: boolean
   listRef: RefObject<HTMLDivElement | null>
@@ -151,6 +157,8 @@ export function MailPanes({
               fallbackRows={searchRows?.summaries}
               notification={notification}
               selectedId={selectedId}
+              replyDraftThreadId={replyDraftThreadId}
+              parkedReplies={parkedReplies}
               onSelect={onSelect}
               onOpenThread={onOpenThread}
               onMove={move}
@@ -216,6 +224,7 @@ export function MailPanes({
           >
             {readerToolbar}
             {reader}
+            {readerFooter}
           </div>
         )}
       </ResizablePanel>

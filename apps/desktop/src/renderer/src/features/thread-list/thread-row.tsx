@@ -1,4 +1,4 @@
-import { Paperclip, Star } from 'lucide-react'
+import { Paperclip, SquarePen, Star } from 'lucide-react'
 import { memo } from 'react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { threadBucketKey, useBucketName } from '@/data/buckets'
@@ -17,6 +17,7 @@ export const SubscribedThreadRow = memo(function SubscribedThreadRow({
   self,
   match,
   avatarVisible,
+  hasReplyDraft,
 }: {
   id: string
   query: MailboxThreadQuery | null
@@ -24,6 +25,7 @@ export const SubscribedThreadRow = memo(function SubscribedThreadRow({
   self: Set<string>
   match?: string
   avatarVisible: boolean
+  hasReplyDraft: boolean
 }) {
   const thread = useReplicaSelector(query, ({ data }) => data?.summaries.get(id) ?? fallback)
   const bucket = useBucketName(threadBucketKey(thread))
@@ -53,6 +55,7 @@ export const SubscribedThreadRow = memo(function SubscribedThreadRow({
       messageCount={thread.messageCount}
       hasAttachments={thread.hasAttachments}
       starred={thread.starred}
+      hasReplyDraft={hasReplyDraft}
       dateTime={new Date(thread.lastMessageAt).toISOString()}
       dateLabel={listDate(thread.lastMessageAt)}
       subject={thread.subject || '(no subject)'}
@@ -74,6 +77,7 @@ interface RowProps {
   messageCount: number
   hasAttachments: boolean
   starred: boolean
+  hasReplyDraft?: boolean
   dateTime: string
   dateLabel: string
   subject: string
@@ -93,6 +97,7 @@ export const ThreadRow = memo(function ThreadRow({
   messageCount,
   hasAttachments,
   starred,
+  hasReplyDraft,
   dateTime,
   dateLabel,
   subject,
@@ -133,6 +138,12 @@ export const ThreadRow = memo(function ThreadRow({
             </span>
           )}
           <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+            {hasReplyDraft && (
+              <>
+                <SquarePen aria-hidden className="size-3" />
+                <span className="sr-only">Reply draft</span>
+              </>
+            )}
             {hasAttachments && (
               <>
                 <Paperclip aria-hidden className="size-3" />

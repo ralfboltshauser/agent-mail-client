@@ -176,19 +176,44 @@ export function MailWorkspace({
   const filterActions = actionableSelection ? getFilterActions(actionableSelection) : []
   const review = useTriageReview(accountId)
   const { close: closeReview } = review
-  const compose = useMailCompose(actionableThread, accountId ?? accounts[0]?.id, review.onQueued)
-  const { openingComposer, openDraft, startCompose, setMinimised } = compose
+  const compose = useMailCompose(
+    actionableThread,
+    selectedId,
+    accountId ?? accounts[0]?.id,
+    review.onQueued,
+  )
+  const { openingComposer, openDraft, startCompose, setMinimised, inlineThreadId } = compose
+  const [inlineHost] = useState(() => document.createElement('div'))
+  const attachInlineHost = useCallback(
+    (target: HTMLDivElement | null) => {
+      if (!target) return
+      // Moving the host preserves the mounted editor when the reader is closed.
+      target.append(inlineHost)
+      return () => inlineHost.remove()
+    },
+    [inlineHost],
+  )
   const dialogs = useMailDialogs()
   const { rememberFocus, restoreDialogFocus, openSendSettings } = dialogs
   const ownView = !search && (view.kind === 'drafts' || view.kind === 'outbox')
   const compact = useCompactMailbox()
   const readerScope = inbox.senderId === null ? key : JSON.stringify([key, inbox.senderId])
+  const selectedReplyDraftId =
+    inlineThreadId !== null &&
+    selectedId === inlineThreadId &&
+    activeThread?.id === inlineThreadId &&
+    !readerSwitching &&
+    !ownView
+      ? compose.draft?.id
+      : undefined
   const readerFocus = useReaderFocus(
     readerScope,
     selectedId,
     !!(compact ? selected : activeThread) && !ownView && !openingComposer,
     compact,
+    selectedReplyDraftId,
   )
+  const inlineVisible = selectedReplyDraftId !== undefined && readerFocus.visible
   const { expanded, collapse, open } = readerFocus
   const openSelectedThread = useCallback(() => open(readerScope), [readerScope, open])
   if (!readerFocus.visible) {
@@ -303,6 +328,7 @@ export function MailWorkspace({
     jumpSection: sectioned && inbox.senderId === null && !expanded ? inboxFocus : undefined,
     focusSearch,
     readerFocus,
+    openSelectedThread,
     queueReaderToggle: () => {
       paletteReaderThread.current = selectedId
     },
@@ -338,7 +364,7 @@ export function MailWorkspace({
   const feedbackView =
     dialogs.sendSettings !== null
       ? 'settings'
-      : compose.draft
+      : compose.draft && (!inlineThreadId || inlineVisible)
         ? 'composer'
         : review.open
           ? 'triage'
@@ -404,6 +430,8 @@ export function MailWorkspace({
             inbox={sectioned ? inbox : undefined}
             ids={selectedTarget && !activeThread ? mailbox.ids : ids}
             selectedId={selectedId}
+            replyDraftThreadId={inlineThreadId}
+            parkedReplies={compose.parkedReplies}
             notification={notificationRow ?? (selectedTarget ? activeThread : null)}
             onSelect={select}
             onOpenThread={openSelectedThread}
@@ -426,6 +454,13 @@ export function MailWorkspace({
                 onCopyThreadReference={copyReference}
               />
             }
+            readerFooter={
+              <div
+                ref={attachInlineHost}
+                hidden={!inlineVisible}
+                className="max-h-[55%] shrink-0 overflow-auto border-t py-3 [&>div]:mx-auto [&>div]:max-w-[48rem] [&>div]:px-6 xl:[&>div]:px-8"
+              />
+            }
             reader={
               <MailReader
                 engineUrl={engineUrl}
@@ -439,7 +474,9 @@ export function MailWorkspace({
                 scrollRef={readerFocus.scroll}
                 expanded={expanded}
                 onEditDraft={compose.openDraftByMessage}
-                draftEditingDisabled={Boolean(compose.draft || openingComposer)}
+                draftEditingDisabled={Boolean(
+                  (compose.draft && !inlineThreadId) || openingComposer,
+                )}
               />
             }
           />
@@ -452,7 +489,7 @@ export function MailWorkspace({
             readIds={inbox.readIds}
           />
         )}
-        <ComposeOverlays compose={compose} />
+        <ComposeOverlays compose={compose} inlineHost={inlineHost} inlineVisible={inlineVisible} />
       </SidebarInset>
       {organisePicker && (
         <OrganisePicker
