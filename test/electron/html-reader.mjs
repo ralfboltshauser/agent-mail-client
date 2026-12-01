@@ -92,8 +92,15 @@ async function checkMessageDetails(wc, run) {
   await waitFor(() => run((selector) => !!document.querySelector(selector), popup), 'keyboard open')
   await press('Escape', 'Escape', 27)
   await waitFor(
-    () => run((selector) => !document.querySelector(selector), popup),
-    'details to close',
+    () =>
+      run(
+        (panel, button) =>
+          !document.querySelector(panel) &&
+          document.activeElement === document.querySelector(button),
+        popup,
+        trigger,
+      ),
+    'details to close and restore focus',
   )
   assert.ok(
     await run(
@@ -104,6 +111,73 @@ async function checkMessageDetails(wc, run) {
     'opening and closing details keeps the original message body visible',
   )
   console.log('Message details passed with native mouse and keyboard input')
+}
+
+async function checkQuotedHistory(wc, run) {
+  const reader = await run(() => {
+    const frame = document.querySelector('iframe')
+    window.quoteFrame = frame
+    const doc = frame.contentDocument
+    return {
+      height: frame.offsetHeight,
+      reply: doc.getElementById('probe-theme').checkVisibility(),
+      ordinaryQuote: doc.getElementById('probe-ordinary-quote').checkVisibility(),
+      history: doc.getElementById('probe-quote-end').checkVisibility(),
+      disclosures: doc.querySelectorAll('summary').length,
+    }
+  })
+  assert.ok(reader.reply && reader.ordinaryQuote)
+  assert.equal(reader.history, false, 'original message is collapsed by default')
+  assert.equal(reader.disclosures, 1, 'nested history opens with its outer quote')
+
+  assert.equal(
+    await run(() => {
+      const doc = window.quoteFrame.contentDocument
+      doc.querySelector('summary').focus()
+      return doc.activeElement.textContent
+    }),
+    'Quoted text',
+  )
+  const pressSpace = async () => {
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await wc.debugger.sendCommand('Input.dispatchKeyEvent', {
+        type,
+        key: ' ',
+        code: 'Space',
+        windowsVirtualKeyCode: 32,
+      })
+    }
+  }
+  await pressSpace()
+  await waitFor(
+    () =>
+      run((height) => {
+        const frame = window.quoteFrame
+        const end = frame.contentDocument.getElementById('probe-quote-end')
+        return (
+          end.checkVisibility() &&
+          frame.offsetHeight > height &&
+          end.getBoundingClientRect().bottom <= frame.contentDocument.documentElement.clientHeight
+        )
+      }, reader.height),
+    'quoted text to expand and fit inside the message frame',
+  )
+  await pressSpace()
+  await waitFor(
+    () => run((height) => window.quoteFrame.offsetHeight === height, reader.height),
+    'the same frame to shrink when quoted text is collapsed again',
+  )
+  assert.ok(
+    await run(() => {
+      const frame = window.quoteFrame
+      return (
+        frame === document.querySelector('iframe') &&
+        frame.contentDocument.activeElement === frame.contentDocument.querySelector('summary')
+      )
+    }),
+    'the disclosure keeps iframe identity and keyboard focus',
+  )
+  console.log('Quoted history collapsed by default and toggled with native keyboard input')
 }
 
 async function checkComposerKeyboard(wc, run) {
@@ -390,6 +464,7 @@ async function main() {
     )
     await selectThread(7, 'probe-theme')
     await checkMessageDetails(wc, run)
+    await checkQuotedHistory(wc, run)
     await waitFor(
       () => run(() => document.querySelector('[aria-label="Back to mailbox"]')?.offsetWidth > 0),
       'compact reader Back button',
