@@ -17,10 +17,15 @@ import { showQueuedSend } from './send-undo'
 
 export function useMailCompose(
   thread: ThreadSummary | null,
+  selectedId: string | null,
   composeAccountId: string | undefined,
   onQueued?: (item: OutboxItem, elapsed: number) => (() => void) | undefined,
 ) {
   const [draft, setDraft] = useState<ComposeDraft | null>(null)
+  const [inlineDraftId, setInlineDraftId] = useState<string>()
+  const inlineThreadId = draft && draft.id === inlineDraftId ? draft.threadId : null
+  const [parkedReplies, setParkedReplies] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const resumeAttempt = useRef<string | null>(null)
   const composerFocus = useRef<ComposerFocus>(null)
   const [handoffThread, setHandoffThread] = useState<string | null>(null)
   const [openingComposer, setOpeningComposer] = useState(false)
@@ -51,17 +56,53 @@ export function useMailCompose(
     }
   }, [minimisedId, draft, openingComposer])
 
-  const hasDraft = draft !== null
+  const rememberReply = useCallback((threadId: string, id: string) => {
+    setParkedReplies((current) => new Map(current).set(threadId, id))
+  }, [])
+  const forgetReply = useCallback((threadId: string, id: string) => {
+    setParkedReplies((current) => {
+      if (current.get(threadId) !== id) return current
+      const next = new Map(current)
+      next.delete(threadId)
+      return next
+    })
+  }, [])
   const loadDraft = useCallback(
-    async (load: () => Promise<ComposeDraft>, id?: string) => {
-      if (opening.current || hasDraft) return
+    async (
+      load: () => Promise<ComposeDraft>,
+      {
+        id,
+        replyThreadId,
+        inline = false,
+        preserveMinimised = false,
+      }: {
+        id?: string
+        replyThreadId?: string
+        inline?: boolean
+        preserveMinimised?: boolean
+      } = {},
+    ) => {
+      if (opening.current || (draft && !inlineThreadId)) return
       opening.current = true
       setOpeningComposer(true)
       try {
-        setDraft(await load())
-        setMinimised(null)
+        if (draft && inlineThreadId) {
+          if (!(await composerFocus.current?.saveBeforeSwitching())) {
+            toast.info('Finish editing the current reply before opening another draft.')
+            return
+          }
+        }
+        const next = await load()
+        if (draft && inlineThreadId && next.id !== draft.id) rememberReply(inlineThreadId, draft.id)
+        if (next.threadId) forgetReply(next.threadId, next.id)
+        if (replyThreadId && id) forgetReply(replyThreadId, id)
+        setInlineDraftId(inline ? next.id : undefined)
+        setDraft(next)
+        if (!preserveMinimised) setMinimised(null)
+        return next
       } catch (cause) {
         if (id && isMissingDraft(cause)) {
+          if (replyThreadId) forgetReply(replyThreadId, id)
           setMinimised((current) => (current?.id === id ? null : current))
         }
         const hint = [THREAD_DRAFT_UNAVAILABLE, DRAFT_RECOVERY_PENDING].find(
@@ -74,20 +115,20 @@ export function useMailCompose(
         setOpeningComposer(false)
       }
     },
-    [hasDraft],
+    [draft, inlineThreadId, rememberReply, forgetReply],
   )
 
-  const openDraft = (id: string) => loadDraft(() => getAmc().composeDraft(id), id)
+  const openDraft = (id: string) => loadDraft(() => getAmc().composeDraft(id), { id })
   const openLinkedDraft = ({ draftId, engineOrigin }: MailLinkDraft) => {
-    if (draft?.id === draftId) {
+    if (draft?.id === draftId && (!inlineThreadId || selectedId === inlineThreadId)) {
       composerFocus.current?.focus()
       return
     }
-    if (draft || opening.current || handoffThread) {
+    if ((draft && !inlineThreadId) || opening.current || handoffThread) {
       toast.info('Finish or minimise the current composer, then open the draft link again.')
       return
     }
-    return loadDraft(() => getAmc().composeDraft(draftId, engineOrigin), draftId)
+    return loadDraft(() => getAmc().composeDraft(draftId, engineOrigin), { id: draftId })
   }
   const openDraftByMessage = useCallback(
     (messageId: string, imapRevision?: string) =>
@@ -95,43 +136,74 @@ export function useMailCompose(
     [loadDraft],
   )
 
-  const startCompose = async (mode: ComposeStart['mode'], target = thread) => {
-    if (opening.current || draft || (mode !== 'new' && !target)) return
+  useEffect(() => {
+    const id = selectedId ? parkedReplies.get(selectedId) : undefined
+    if (!id) resumeAttempt.current = null
+    if (
+      !id ||
+      !selectedId ||
+      openingComposer ||
+      (draft && !inlineThreadId) ||
+      resumeAttempt.current === id
+    )
+      return
+    resumeAttempt.current = id
+    void loadDraft(() => getAmc().composeDraft(id), {
+      id,
+      replyThreadId: selectedId,
+      inline: true,
+      preserveMinimised: true,
+    })
+  }, [selectedId, parkedReplies, draft, inlineThreadId, openingComposer, loadDraft])
+
+  const startCompose = async (mode: ComposeStart['mode'], explicitTarget?: ThreadSummary) => {
+    const target = explicitTarget ?? thread
+    const inline = !explicitTarget && (mode === 'reply' || mode === 'reply-all')
+    if (inline && inlineThreadId && inlineThreadId === target?.id) {
+      composerFocus.current?.focus()
+      return
+    }
+    if (opening.current || (draft && !inlineThreadId) || (mode !== 'new' && !target)) return
     if (mode === 'new' && minimised) return openDraft(minimised.id)
     const from = mode !== 'new' ? target?.accountId : composeAccountId
     if (!from) {
       toast.error('Add an Account before composing.')
       return
     }
-    opening.current = true
-    setOpeningComposer(true)
-    try {
-      const next = await getAmc().startCompose({
-        mode,
-        accountId: from,
-        threadId: mode === 'new' ? undefined : target?.id,
-      })
-      setDraft(next)
-      return next
-    } catch (cause) {
-      toast.error('Could not open draft', { description: failureText(cause) })
-    } finally {
-      opening.current = false
-      setOpeningComposer(false)
+    if (inline && target) {
+      const id = parkedReplies.get(target.id)
+      if (id)
+        return loadDraft(() => getAmc().composeDraft(id), {
+          id,
+          replyThreadId: target.id,
+          inline: true,
+        })
     }
+    return loadDraft(
+      () =>
+        getAmc().startCompose({
+          mode,
+          accountId: from,
+          threadId: mode === 'new' ? undefined : target?.id,
+        }),
+      { inline, preserveMinimised: true },
+    )
   }
 
   const queued = (item: OutboxItem, requestElapsedMs: number) => {
     const onCancelled = onQueued?.(item, requestElapsedMs)
     setDraft(null)
     showQueuedSend(item, requestElapsedMs, () => {
-      setMinimised({ id: item.draftId, subject: item.subject })
+      if (inlineThreadId) rememberReply(inlineThreadId, item.draftId)
+      else setMinimised({ id: item.draftId, subject: item.subject })
       onCancelled?.()
     })
   }
 
   return {
     draft,
+    inlineThreadId,
+    parkedReplies,
     composerFocus,
     setDraft,
     handoffThread,

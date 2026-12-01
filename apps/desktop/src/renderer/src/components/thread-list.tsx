@@ -34,6 +34,8 @@ interface Props {
   fallbackRows?: ReadonlyMap<string, ThreadSummary>
   notification?: ThreadSummary | null
   selectedId: string | null
+  replyDraftThreadId?: string | null
+  parkedReplies?: ReadonlyMap<string, string>
   onSelect: (id: string) => void
   onOpenThread?: () => void
   self: Set<string>
@@ -51,6 +53,8 @@ export function ThreadList({
   fallbackRows,
   notification,
   selectedId,
+  replyDraftThreadId,
+  parkedReplies,
   onSelect,
   onOpenThread,
   self,
@@ -330,6 +334,7 @@ export function ThreadList({
                   ) : (
                     <SubscribedThreadRow
                       id={id}
+                      hasReplyDraft={id === replyDraftThreadId || parkedReplies?.has(id) === true}
                       query={query}
                       fallback={
                         fallbackRows?.get(id) ??

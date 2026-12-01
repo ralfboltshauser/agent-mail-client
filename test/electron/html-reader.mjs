@@ -1166,17 +1166,56 @@ async function main() {
       key: 'r',
       code: 'KeyR',
     })
+    const reply = '[data-inline-composer]'
     await waitFor(
       () =>
         run(
-          () =>
-            document.querySelector(
-              '[role="dialog"] input[value="Re: Samples from the paper mill"]',
-            ) !== null,
+          (selector) => document.querySelector(selector)?.contains(document.activeElement),
+          reply,
         ),
       'reply composer for the focused HTML message',
     )
     assert.equal(await run(() => document.activeElement.ariaLabel), 'Message body')
+    await wc.debugger.sendCommand('Input.insertText', { text: 'Synthetic reply body' })
+    const original = '[data-thread-id="thread-8"]'
+    const other = '[data-thread-id="thread-7"]'
+    assert.ok(
+      await run(
+        (row) => document.querySelector(row)?.textContent.includes('Reply draft'),
+        original,
+      ),
+    )
+    const initialHeight = await run(
+      () => document.querySelector('.overflow-y-auto:has(h1)').clientHeight,
+    )
+    await run((row) => {
+      window.inlineEditor = document.activeElement
+      document.querySelector(row).click()
+    }, other)
+    await waitFor(
+      () => run((selector) => document.querySelector(selector)?.offsetHeight === 0, reply),
+      'reply hidden while reading a different thread',
+    )
+    await waitFor(
+      () =>
+        run(
+          (height) => document.querySelector('.overflow-y-auto:has(h1)')?.clientHeight > height,
+          initialHeight,
+        ),
+      'full reading area for the other thread',
+    )
+    await run((row) => document.querySelector(row).click(), original)
+    await waitFor(
+      () => run((selector) => document.querySelector(selector)?.offsetHeight > 0, reply),
+      'thread reply restored',
+    )
+    assert.ok(
+      await run(() => {
+        const editor = document.querySelector('[data-inline-composer] [aria-label="Message body"]')
+        return editor === window.inlineEditor && editor.textContent === 'Synthetic reply body'
+      }),
+      'switching threads preserves the original editor and unsaved text',
+    )
     await checkTriageReader(win, { origin, run, waitFor })
   } catch (error) {
     console.error(error)

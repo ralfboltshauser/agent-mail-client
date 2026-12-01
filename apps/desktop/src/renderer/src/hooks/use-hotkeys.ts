@@ -54,7 +54,7 @@ export function useHotkeys(
     const handleKey = (event: KeyboardEvent, fromMessage: boolean) => {
       const target = event.target as Element | null
       const inOverlay = target?.closest?.(
-        'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"]',
+        'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [data-inline-composer]',
       )
       if (
         event.isComposing ||

@@ -83,10 +83,94 @@ it.each([
   expect(adapter.api.startCompose).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ mode }),
   )
-  const dialog = within(screen.getByRole('dialog', { name: 'Compose' }))
+  const inline = mode === 'reply' || mode === 'reply-all'
+  const dialog = within(
+    inline
+      ? screen.getByRole('region', { name: 'Reply draft' })
+      : screen.getByRole('dialog', { name: 'Compose' }),
+  )
   expect(document.activeElement).toBe(
     dialog.getByRole(field === 'To' ? 'combobox' : 'textbox', { name: field }),
   )
+})
+
+it('keeps a reply under its thread while reading another email and restores the same editor', async () => {
+  const { api } = await mount()
+  const rows = within(listbox()).getAllByRole('option')
+  const original = rows[0]
+  const another = rows[1]
+  await act(async () => fireEvent.click(original))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reply' })))
+  const reply = screen.getByRole('region', { name: 'Reply draft' })
+  const editor = within(reply).getByRole('textbox', { name: 'Message body' })
+  expect(original.textContent).toContain('Reply draft')
+  expect(another.textContent).not.toContain('Reply draft')
+  await act(async () => fireEvent.click(within(reply).getByText('Reply', { exact: true })))
+  const subject = within(reply).getByRole<HTMLInputElement>('textbox', { name: 'Subject' })
+  const reader = screen
+    .getByRole('heading', { level: 1 })
+    .closest('div.overflow-y-auto') as HTMLDivElement
+  reader.scrollTop = 37
+  fireEvent.scroll(reader)
+  await act(async () => fireEvent.change(subject, { target: { value: 'Synthetic reply' } }))
+
+  await act(async () => fireEvent.click(another))
+  expect(screen.queryByRole('region', { name: 'Reply draft' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Synthetic reply' })).toBeNull()
+  await act(async () => fireEvent.click(original))
+
+  expect(screen.getByRole('textbox', { name: 'Message body' })).toBe(editor)
+  expect(subject.value).toBe('Synthetic reply')
+  const restoredReader = screen.getByRole('heading', { level: 1 }).closest('div.overflow-y-auto')
+  expect(restoredReader?.scrollTop).toBe(37)
+  expect(api.startCompose).toHaveBeenCalledTimes(1)
+})
+
+it('keeps an inline reply through a failed attempt to open a separate message', async () => {
+  const { api } = await mount()
+  await act(async () => fireEvent.keyDown(listbox(), { key: 'r' }))
+  const reply = screen.getByRole('region', { name: 'Reply draft' })
+  const editor = within(reply).getByRole('textbox', { name: 'Message body' })
+  await act(async () => fireEvent.click(within(reply).getByText('Reply', { exact: true })))
+  await act(async () =>
+    fireEvent.change(within(reply).getByRole('textbox', { name: 'Subject' }), {
+      target: { value: 'Saved reply before opening another draft' },
+    }),
+  )
+  api.saveCompose.mockRejectedValueOnce(new Error('Could not save the reply'))
+  const compose = screen.getByRole('button', { name: /^Compose/ })
+  await act(async () => fireEvent.click(compose))
+  expect(api.startCompose).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('textbox', { name: 'Message body' })).toBe(editor)
+
+  const saved = await api.composeDraft('draft-1')
+  api.startCompose.mockRejectedValueOnce(new Error('Could not open the other draft'))
+  await act(async () => fireEvent.click(compose))
+  expect(api.startCompose).toHaveBeenCalledTimes(2)
+  expect(await api.composeDraft(saved.id)).toMatchObject({
+    subject: 'Saved reply before opening another draft',
+  })
+  expect(screen.getByRole('textbox', { name: 'Message body' })).toBe(editor)
+
+  api.startCompose.mockResolvedValueOnce({
+    ...saved,
+    id: 'separate',
+    threadId: null,
+    subject: 'Separate mail',
+  })
+  await act(async () => fireEvent.click(compose))
+  const dialog = screen.getByRole('dialog', { name: 'Compose' })
+  expect(within(dialog).getByRole<HTMLInputElement>('textbox', { name: 'Subject' }).value).toBe(
+    'Separate mail',
+  )
+  await act(async () =>
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Minimise and save draft' })),
+  )
+  expect(
+    within(screen.getByRole('region', { name: 'Reply draft' })).getByRole('textbox', {
+      name: 'Message body',
+    }),
+  ).toBeTruthy()
 })
 
 it('focuses the message body when resuming a draft addressed only with Cc', async () => {

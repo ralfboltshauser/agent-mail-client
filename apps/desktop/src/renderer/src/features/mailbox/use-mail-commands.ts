@@ -48,6 +48,7 @@ export function useMailCommands({
   jumpSection,
   focusSearch,
   readerFocus,
+  openSelectedThread,
   queueReaderToggle,
   clearSearch,
   reviewOpen,
@@ -68,6 +69,7 @@ export function useMailCommands({
   jumpSection?: InboxNavigation['focus']
   focusSearch: () => void
   readerFocus: ReturnType<typeof useReaderFocus>
+  openSelectedThread: () => void
   queueReaderToggle: () => void
   clearSearch: () => void
   reviewOpen: boolean
@@ -85,8 +87,15 @@ export function useMailCommands({
     canUndoOrganise,
     organisePicker,
   } = actions
-  const { draft, handoffThread, setHandoffThread, openingComposer, minimised, startCompose } =
-    compose
+  const {
+    draft,
+    inlineThreadId,
+    handoffThread,
+    setHandoffThread,
+    openingComposer,
+    minimised,
+    startCompose,
+  } = compose
   const {
     paletteOpen,
     shortcutsOpen,
@@ -108,6 +117,10 @@ export function useMailCommands({
     toggle,
     exit,
   } = readerFocus
+  const reply = (mode: 'reply' | 'reply-all') => {
+    if (compact && activeThreadId) openSelectedThread()
+    void startCompose(mode)
+  }
   const canHandOff = !ownView && !draft && !openingComposer && !!selected && !!activeThreadId
   const handOff = () => {
     if (canHandOff && selected) setHandoffThread(selected.id)
@@ -139,13 +152,13 @@ export function useMailCommands({
             name: 'Reply',
             icon: Reply,
             shortcut: shortcutLabel(mailShortcuts.reply),
-            run: () => void startCompose('reply'),
+            run: () => reply('reply'),
           },
           {
             name: 'Reply all',
             icon: ReplyAll,
             shortcut: shortcutLabel(mailShortcuts.replyAll),
-            run: () => void startCompose('reply-all'),
+            run: () => reply('reply-all'),
           },
           {
             name: 'Forward',
@@ -228,10 +241,10 @@ export function useMailCommands({
       ),
       [mailShortcuts.compose]: () => void startCompose('new'),
       [mailShortcuts.reply]: () => {
-        if (!ownView) void startCompose('reply')
+        if (!ownView) reply('reply')
       },
       [mailShortcuts.replyAll]: () => {
-        if (!ownView) void startCompose('reply-all')
+        if (!ownView) reply('reply-all')
       },
       [mailShortcuts.forward]: () => {
         if (!ownView) void startCompose('forward')
@@ -330,7 +343,7 @@ export function useMailCommands({
       ),
     },
     !reviewOpen &&
-      !draft &&
+      (!draft || inlineThreadId !== null) &&
       !paletteOpen &&
       !shortcutsOpen &&
       !agentOpen &&

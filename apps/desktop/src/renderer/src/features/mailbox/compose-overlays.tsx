@@ -1,4 +1,5 @@
 import { SquarePen } from 'lucide-react'
+import { createPortal } from 'react-dom'
 import { Composer } from '@/components/composer'
 import { HandoffDialog } from '@/components/handoff-dialog'
 import { Button } from '@/components/ui/button'
@@ -6,9 +7,19 @@ import { useReplicaSelector } from '@/hooks/use-amc'
 import { accountsQuery } from './mailbox-queries'
 import type { useMailCompose } from './use-mail-compose'
 
-export function ComposeOverlays({ compose }: { compose: ReturnType<typeof useMailCompose> }) {
+export function ComposeOverlays({
+  compose,
+  inlineHost,
+  inlineVisible,
+}: {
+  compose: ReturnType<typeof useMailCompose>
+  inlineHost: HTMLElement
+  inlineVisible: boolean
+}) {
   const {
     draft,
+    inlineThreadId,
+    openingComposer,
     composerFocus,
     setDraft,
     handoffThread,
@@ -30,6 +41,24 @@ export function ComposeOverlays({ compose }: { compose: ReturnType<typeof useMai
           (account, index) =>
             account.id === right[index].id && account.address === right[index].address,
         )),
+  )
+  const editor = draft && (
+    <Composer
+      key={draft.id}
+      ref={composerFocus}
+      draft={draft}
+      presentation={
+        inlineThreadId ? { visible: inlineVisible, switching: openingComposer } : undefined
+      }
+      accounts={accounts ?? []}
+      onQueued={queued}
+      onDiscarded={() => setDraft(null)}
+      onKept={setDraft}
+      onMinimise={(subject) => {
+        setMinimised({ id: draft.id, subject })
+        setDraft(null)
+      }}
+    />
   )
   return (
     <>
@@ -53,21 +82,7 @@ export function ComposeOverlays({ compose }: { compose: ReturnType<typeof useMai
           }}
         />
       )}
-      {draft && (
-        <Composer
-          key={draft.id}
-          ref={composerFocus}
-          draft={draft}
-          accounts={accounts ?? []}
-          onQueued={queued}
-          onDiscarded={() => setDraft(null)}
-          onKept={setDraft}
-          onMinimise={(subject) => {
-            setMinimised({ id: draft.id, subject })
-            setDraft(null)
-          }}
-        />
-      )}
+      {inlineThreadId && editor ? createPortal(editor, inlineHost) : editor}
     </>
   )
 }

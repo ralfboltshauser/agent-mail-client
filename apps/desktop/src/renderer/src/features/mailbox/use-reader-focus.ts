@@ -6,6 +6,7 @@ export function useReaderFocus(
   selectedId: string | null,
   canExpand: boolean,
   compact: boolean,
+  visibleReplyDraftId?: string,
 ) {
   const [route, setRoute] = useState<{ scope: string; focus: boolean } | null>(null)
   const current = route?.scope === scope && selectedId !== null ? route : null
@@ -26,6 +27,19 @@ export function useReaderFocus(
     threadId: string | null
     position: NonNullable<ReturnType<typeof captureReadingPosition>>
   }>(null)
+
+  const replyPosition = useRef<{ draftId: string; top: number } | null>(null)
+  useLayoutEffect(() => {
+    const viewport = scroll.current
+    if (!visible || !visibleReplyDraftId || !viewport) return
+    if (replyPosition.current?.draftId === visibleReplyDraftId)
+      viewport.scrollTop = replyPosition.current.top
+    const remember = () => {
+      replyPosition.current = { draftId: visibleReplyDraftId, top: viewport.scrollTop }
+    }
+    viewport.addEventListener('scroll', remember, { passive: true })
+    return () => viewport.removeEventListener('scroll', remember)
+  }, [visible, visibleReplyDraftId])
 
   const rememberReadingPosition = () => {
     const position = scroll.current && captureReadingPosition(scroll.current)
