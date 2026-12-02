@@ -60,6 +60,25 @@ With an agent Read grant, add `--as-agent` before `attachment`. The Engine
 enforces the grant's Account scope. Thread-specific Handoff grants are
 limited to the Handoff commands below.
 
+## Manage draft attachments
+
+```sh
+amc draft attachment list "$draft_id" --json
+amc draft attachment add "$draft_id" report.pdf --mime-type application/pdf --revision "$revision"
+amc draft attachment download "$draft_id" "$attachment_id" --output ./downloaded.pdf
+amc draft attachment update "$draft_id" "$attachment_id" revised.pdf --mime-type application/pdf --revision "$revision"
+amc draft attachment delete "$draft_id" "$attachment_id" --revision "$revision"
+```
+
+Use the revision from the attachment list or the latest write receipt. List
+again after replacing an attachment to get its new ID. Uploads use the local
+basename and default to `application/octet-stream` unless you pass
+`--mime-type`. The Engine enforces an 18 MB total attachment limit. Edit
+embedded images in the Desktop composer.
+
+For scoped agents, listing and downloading require Read. Writes require Draft
+and follow the same Account and draft-ownership rules as `draft update`.
+
 ## Draft and organize mail
 
 Use `--reply-all` to include the other thread recipients. Repeat `--to`, `--cc`,

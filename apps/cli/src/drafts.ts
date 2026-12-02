@@ -1,8 +1,18 @@
-import { readFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, readFile } from 'node:fs/promises'
+import { basename } from 'node:path'
+import { Readable } from 'node:stream'
 import { text } from 'node:stream/consumers'
-import { type Address, type DiscardDraftResult, mailLink, type VersionedDraft } from '@amc/protocol'
+import {
+  type Address,
+  type DiscardDraftResult,
+  MAX_DRAFT_ATTACHMENT_BYTES,
+  mailLink,
+  type VersionedDraft,
+} from '@amc/protocol'
 import type { Command } from 'commander'
 import { z } from 'zod'
+import { saveAttachment } from './attachments.ts'
 import type { CliConfig } from './config.ts'
 import { mailTool } from './mcp.ts'
 
@@ -85,12 +95,129 @@ function printReceipt(result: DraftReceipt, engineUrl: string, json?: boolean) {
   console.log(draftLink)
 }
 
+const AttachmentList = z.object({
+  revision: DraftReceipt.shape.revision,
+  attachments: z.array(
+    z.object({
+      id: DraftId,
+      filename: z.string(),
+      mimeType: z.string(),
+      size: z.number().int().nonnegative(),
+      contentId: z.string().nullable(),
+    }),
+  ),
+})
+
+async function attachmentFile(path: string, mimeType = 'application/octet-stream') {
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  try {
+    const stat = await file.stat()
+    if (!stat.isFile()) throw new Error('Choose a regular file to attach.')
+    if (stat.size > MAX_DRAFT_ATTACHMENT_BYTES)
+      throw new Error('Attachment exceeds the 18 MB limit.')
+    // Read at most one byte beyond the limit, even if the file grows after stat.
+    const content = await file
+      .createReadStream({ end: MAX_DRAFT_ATTACHMENT_BYTES, autoClose: false })
+      .toArray()
+    const bytes = Buffer.concat(content)
+    if (bytes.length > MAX_DRAFT_ATTACHMENT_BYTES)
+      throw new Error('Attachment exceeds the 18 MB limit.')
+    return { filename: basename(path), mimeType, content: bytes.toString('base64') }
+  } finally {
+    await file.close()
+  }
+}
+
+function registerDraftAttachments(draft: Command, config: () => CliConfig, agent: () => boolean) {
+  const attachment = draft.command('attachment').description('Work with draft attachments')
+  attachment
+    .command('list')
+    .argument('<draft-id>')
+    .option('--json', 'print JSON')
+    .action(async (id: string, opts: { json?: boolean }) => {
+      const list = await mailTool(
+        config(),
+        agent(),
+        'read_draft',
+        { draft_id: id, include_attachments: true },
+        { checked: true, result: AttachmentList },
+      )
+      if (opts.json) return printJson(list)
+      console.log(`${id} · revision ${list.revision}`)
+      if (!list.attachments.length) console.log('No attachments.')
+      for (const part of list.attachments)
+        console.log(`${part.id} · ${part.filename} · ${part.size} bytes · ${part.mimeType}`)
+    })
+
+  attachment
+    .command('download')
+    .description('Save an attachment to a new local file')
+    .argument('<draft-id>')
+    .argument('<attachment-id>')
+    .requiredOption('-o, --output <path>', 'destination file path')
+    .action(async (id: string, partId: string, { output }: { output: string }) => {
+      const { content } = await mailTool(
+        config(),
+        agent(),
+        'read_draft',
+        { draft_id: id, attachment_id: partId },
+        { checked: true, result: z.object({ content: z.base64() }) },
+      )
+      await saveAttachment(Readable.from([Buffer.from(content, 'base64')]), output)
+      console.log(`Saved ${output}`)
+    })
+
+  type EditOptions = { revision: string; json?: boolean; mimeType?: string }
+  const edit = (kind: string, description: string) =>
+    attachment
+      .command(kind)
+      .description(description)
+      .argument('<draft-id>')
+      .requiredOption('--revision <n>', 'revision from draft attachment list or the last write')
+      .option('--json', 'print JSON')
+  const fileOption = (command: Command) =>
+    command
+      .argument('<file>')
+      .option('--mime-type <type>', 'file MIME type', 'application/octet-stream')
+  const update = async (id: string, opts: EditOptions, attachment: Record<string, unknown>) => {
+    const cli = config()
+    const result = await mailTool(
+      cli,
+      agent(),
+      'update_draft',
+      { draft_id: id, revision: revision(opts.revision), attachment, report_mirror: true },
+      { checked: true, write: true, result: DraftReceipt.refine((receipt) => receipt.id === id) },
+    )
+    printReceipt(result, cli.engineUrl, opts.json)
+  }
+
+  fileOption(edit('add', 'Attach a local file')).action(
+    async (id: string, path: string, opts: EditOptions) =>
+      update(id, opts, { kind: 'add', file: await attachmentFile(path, opts.mimeType) }),
+  )
+  fileOption(
+    edit('update', 'Replace an attachment with a local file').argument('<attachment-id>'),
+  ).action(async (id: string, partId: string, path: string, opts: EditOptions) =>
+    update(id, opts, {
+      kind: 'replace',
+      id: partId,
+      file: await attachmentFile(path, opts.mimeType),
+    }),
+  )
+  edit('delete', 'Remove an attachment')
+    .argument('<attachment-id>')
+    .action(async (id: string, partId: string, opts: EditOptions) =>
+      update(id, opts, { kind: 'remove', id: partId }),
+    )
+}
+
 export function registerDraftCommands(
   program: Command,
   config: () => CliConfig,
   agent: () => boolean,
 ) {
   const draft = program.command('draft').description('Save and edit drafts for review')
+  registerDraftAttachments(draft, config, agent)
   const create = draftFields(
     draft.command('create').description('Save a new email as a draft'),
   ).option('--account <id>', 'sending Account ID, defaults to the grant’s Account')

@@ -2,6 +2,7 @@ import {
   type ComposePatch,
   type ComposeStart,
   DRAFT_MISSING,
+  MAX_DRAFT_ATTACHMENT_BYTES,
   type SendRequest,
   THREAD_DRAFT_UNAVAILABLE,
 } from '@amc/protocol'
@@ -10,7 +11,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { closeHandoff, startHandoff } from '../auth/handoff.ts'
-import { MAX_ATTACHMENT_BYTES } from '../mail/drafts.ts'
+import { DraftAttachmentFile } from '../mail/draft-attachment.ts'
 import { type Outbox, requireDesktopSend } from '../mail/outbox.ts'
 import { getSetting, setSetting } from '../settings.ts'
 import type { AppEnv } from './app.ts'
@@ -48,19 +49,7 @@ const send = z.object({
   revision: z.number().int().nonnegative(),
   sendAt: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
 })
-const attachment = z.object({
-  filename: z
-    .string()
-    .min(1)
-    .max(255)
-    .regex(/^[^\r\n]+$/),
-  mimeType: z
-    .string()
-    .max(200)
-    .regex(/^[\w.+-]+\/[\w.+-]+$/),
-  inline: z.boolean().optional(),
-  content: z.base64().max((MAX_ATTACHMENT_BYTES * 4) / 3),
-})
+const attachment = DraftAttachmentFile.extend({ inline: z.boolean().optional() })
 
 async function body<T>(c: Context<AppEnv>, schema: z.ZodType<T>): Promise<T> {
   const result = schema.safeParse(await readJson(c.req))
@@ -74,7 +63,7 @@ export function composeRoutes(deps: MailDeps, outbox: Outbox, composerOrigin?: s
     requireDesktopSend(c.get('principal'))
     await next()
   })
-  r.use('*', bodyLimit({ maxSize: Math.ceil((MAX_ATTACHMENT_BYTES * 4) / 3) + 4096 }))
+  r.use('*', bodyLimit({ maxSize: Math.ceil((MAX_DRAFT_ATTACHMENT_BYTES * 4) / 3) + 4096 }))
   r.post('/handoff', async (c) => {
     if (!composerOrigin)
       throw new HTTPException(503, { message: 'Configure the Engine Composer Link origin first' })

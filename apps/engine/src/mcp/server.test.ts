@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { readFile, rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isCorrelationId, newRequestId, REQUEST_ID_HEADER } from '@amc/observability'
@@ -576,6 +576,104 @@ it('drives drafts and organize through the CLI with paired, scoped and handoff c
     expect(drafts.get(newDraft.id)).toBeNull()
     draftResponseFault = undefined
 
+    const draftAttachment = ['draft', 'attachment']
+    const document = join(home, 'document.bin')
+    await writeFile(document, Buffer.from([0, 255, 42]))
+    const add = [
+      'add',
+      receipt.id,
+      document,
+      '--revision',
+      String(drafts.get(receipt.id)?.revision),
+    ]
+    const added = await cli(scoped.secret, ['--as-agent', ...draftAttachment, ...add])
+    expect(added, added.stderr).toMatchObject({
+      code: 0,
+      stdout: expect.stringContaining('mirrored'),
+    })
+    const list = async () => {
+      const result = await cli(owner.secret, [...draftAttachment, 'list', receipt.id, '--json'])
+      expect(result).toMatchObject({ code: 0 })
+      return JSON.parse(result.stdout)
+    }
+    const first = await list()
+    expect(first.attachments).toEqual([
+      expect.objectContaining({ filename: 'document.bin', size: 3, contentId: null }),
+    ])
+    expect(await cli(scoped.secret, ['--as-agent', ...draftAttachment, ...add])).toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining('The draft changed'),
+    })
+    const partId = first.attachments[0].id
+    const saved = join(home, 'saved.bin')
+    const downloadDraft = ['download', receipt.id, partId, '-o', saved]
+    expect(
+      await cli(owner.secret, [
+        ...draftAttachment,
+        'download',
+        handoff.draftId,
+        partId,
+        '-o',
+        saved,
+      ]),
+    ).toMatchObject({ code: 1, stderr: expect.stringContaining('Draft attachment unavailable') })
+    expect(
+      await cli(draftOnly.secret, ['--as-agent', ...draftAttachment, ...downloadDraft]),
+    ).toMatchObject({
+      code: 1,
+    })
+    expect(
+      await cli(scoped.secret, ['--as-agent', ...draftAttachment, ...downloadDraft]),
+    ).toMatchObject({
+      code: 0,
+    })
+    expect(await readFile(saved)).toEqual(await readFile(document))
+    expect(await cli(owner.secret, [...draftAttachment, ...downloadDraft])).toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining('The output file already exists'),
+    })
+
+    const replacement = join(home, 'revised.txt')
+    const replacementBytes = Buffer.alloc(4 * 1024 * 1024, 0x61)
+    await writeFile(replacement, replacementBytes)
+    expect(
+      await cli(owner.secret, [
+        ...draftAttachment,
+        'update',
+        receipt.id,
+        partId,
+        replacement,
+        '--revision',
+        String(first.revision),
+        '--mime-type',
+        'text/plain',
+      ]),
+    ).toMatchObject({ code: 0 })
+    const second = await list()
+    expect(second.attachments).toEqual([
+      expect.objectContaining({
+        filename: 'revised.txt',
+        mimeType: 'text/plain',
+        size: replacementBytes.length,
+      }),
+    ])
+    expect(second.attachments[0].id).not.toBe(partId)
+    expect(await cli(owner.secret, [...draftAttachment, ...downloadDraft])).toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining('Draft attachment unavailable'),
+    })
+    expect(
+      await cli(owner.secret, [
+        ...draftAttachment,
+        'delete',
+        receipt.id,
+        second.attachments[0].id,
+        '--revision',
+        String(second.revision),
+      ]),
+    ).toMatchObject({ code: 0 })
+    expect((await list()).attachments).toEqual([])
+
     const denied = await cli(scoped.secret, [
       '--as-agent',
       'star',
@@ -621,7 +719,7 @@ it('drives drafts and organize through the CLI with paired, scoped and handoff c
     db.close()
     await rm(home, { recursive: true, force: true })
   }
-}, 20_000)
+}, 40_000)
 
 describe('MCP tools', () => {
   it('never exposes a way to send, for any combination of scopes (ADR 0001)', async () => {

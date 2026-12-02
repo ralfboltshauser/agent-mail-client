@@ -49,7 +49,9 @@ export async function mailTool<T>(
       const properties = tool?.inputSchema.properties ?? {}
       if (!tool || Object.keys(args).some((key) => !Object.hasOwn(properties, key))) {
         throw new McpCommandError(
-          'This credential or Engine does not support the requested revision-checked draft change.',
+          options.write
+            ? 'This credential or Engine does not support the requested revision-checked draft change.'
+            : 'This credential or Engine does not support the requested draft read.',
         )
       }
     }
