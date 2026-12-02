@@ -34,6 +34,7 @@ import {
   reorderBuckets,
   updateBucket,
 } from '../mail/bucket-catalog.ts'
+import { DraftAttachmentEdit } from '../mail/draft-attachment.ts'
 import { DraftError, DraftRevisionConflict, type Drafts, searchContacts } from '../mail/drafts.ts'
 import type { Mutations } from '../mail/mutations.ts'
 import type { MailQueries } from '../mail/queries.ts'
@@ -516,14 +517,29 @@ export function buildMcpServer(principal: Principal, deps: McpDeps): McpServer {
       'read_draft',
       {
         description: 'Read one draft, including any edits the owner made by hand.',
-        inputSchema: { draft_id: z.string() },
+        inputSchema: {
+          draft_id: z.string(),
+          include_attachments: z.boolean().optional().describe('Include attachment metadata'),
+          attachment_id: z
+            .string()
+            .min(1)
+            .max(512)
+            .optional()
+            .describe('Read attachment bytes as base64'),
+        },
         annotations: { readOnlyHint: true },
       },
-      async ({ draft_id }) => {
+      async ({ draft_id, include_attachments, attachment_id }) => {
         const draft = drafts.get(draft_id)
         if (!draft || !withinAccount(principal, draft.accountId))
           return failure(`No draft ${draft_id}`)
-        return json(draft)
+        if (attachment_id) {
+          const part = drafts.readAttachment(draft_id, attachment_id)
+          return part ? json(part) : failure('Draft attachment unavailable')
+        }
+        return json(
+          include_attachments ? { ...draft, attachments: drafts.listAttachments(draft_id) } : draft,
+        )
       },
     )
   }
@@ -661,8 +677,11 @@ export function buildMcpServer(principal: Principal, deps: McpDeps): McpServer {
           bcc: z.array(AddressInput).optional(),
           subject: z.string().optional(),
           body: z.string().optional(),
+          attachment: DraftAttachmentEdit.optional().describe(
+            'Add, replace or remove one attachment',
+          ),
           revision: DraftRevision.optional().describe(
-            'Required for Agent body edits. Pass the revision returned by AMC to check any edit.',
+            'Required for attachment edits and Agent body edits. Pass the revision returned by AMC.',
           ),
           report_mirror: ReportMirror,
         },
@@ -690,6 +709,7 @@ export function buildMcpServer(principal: Principal, deps: McpDeps): McpServer {
                 ...(a.bcc ? { bcc: toAddresses(a.bcc) } : {}),
                 ...(a.subject !== undefined ? { subject: a.subject } : {}),
                 ...(a.body !== undefined ? { body: a.body } : {}),
+                ...(a.attachment ? { attachment: a.attachment } : {}),
               },
               principal.name,
               a.revision,

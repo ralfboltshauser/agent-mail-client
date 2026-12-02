@@ -78,6 +78,11 @@ const scopedCommands = new Set([
   'draft.show',
   'draft.update',
   'draft.discard',
+  'draft.attachment.add',
+  'draft.attachment.list',
+  'draft.attachment.download',
+  'draft.attachment.update',
+  'draft.attachment.delete',
 ])
 
 const program = new Command()

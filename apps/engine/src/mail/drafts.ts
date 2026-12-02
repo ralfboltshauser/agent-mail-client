@@ -12,7 +12,7 @@ import type {
   SendRequest,
   VersionedDraft,
 } from '@amc/protocol'
-import { DRAFT_CHANGED, MIRROR_CHANGED } from '@amc/protocol'
+import { DRAFT_CHANGED, MAX_DRAFT_ATTACHMENT_BYTES, MIRROR_CHANGED } from '@amc/protocol'
 import type { MessageStructureObject } from 'imapflow'
 import * as Y from 'yjs'
 import { newId } from '../auth/secrets.ts'
@@ -25,6 +25,7 @@ import type { GmailApi, GmailDraft } from '../providers/gmail/types.ts'
 import { imapDraftRevisionSql } from '../providers/imap/locations.ts'
 import { parseMessage } from '../providers/imap/mapping.ts'
 import type { ImapProvider } from '../providers/imap/provider.ts'
+import type { DraftAttachmentEdit } from './draft-attachment.ts'
 import {
   applyDraftUpdate,
   draftDocument,
@@ -203,8 +204,6 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[ch] as string)
 }
 
-export const MAX_ATTACHMENT_BYTES = 18 * 1024 * 1024
-
 export class DraftError extends Error {
   readonly status: 400 | 409
 
@@ -299,13 +298,7 @@ export class Drafts {
       update: Buffer.from(row.yjs).toString('base64'),
       quote: row.quote,
       signature: row.signature,
-      attachments: this.#attachments(id).map(({ id, filename, mimeType, size, contentId }) => ({
-        id,
-        filename,
-        mimeType,
-        size,
-        contentId,
-      })),
+      attachments: this.listAttachments(id),
       mirrorError: Boolean(row.mirror_error),
       mirrorConflict: Boolean(row.mirror_conflict),
       originalDraftLeft: Boolean(row.mirror_left),
@@ -365,7 +358,7 @@ export class Drafts {
             }),
           )
         : []
-    if (forwardParts.reduce((total, part) => total + part.size, 0) > MAX_ATTACHMENT_BYTES) {
+    if (forwardParts.reduce((total, part) => total + part.size, 0) > MAX_DRAFT_ATTACHMENT_BYTES) {
       throw new DraftError('Forwarded attachments exceed the 18 MB limit')
     }
     const from = thread?.from_json ? (JSON.parse(thread.from_json) as Address | null) : null
@@ -510,7 +503,7 @@ export class Drafts {
     }
     if (
       known.filter((part) => attachments.has(part.id)).reduce((size, part) => size + part.size, 0) >
-      MAX_ATTACHMENT_BYTES
+      MAX_DRAFT_ATTACHMENT_BYTES
     ) {
       throw new DraftError('Attachments exceed the 18 MB limit')
     }
@@ -565,7 +558,7 @@ export class Drafts {
   ): ComposeAttachment {
     if (!this.#row(id)) throw new DraftError('Draft does not exist')
     this.#checkEditable(id)
-    if (bytes.length > MAX_ATTACHMENT_BYTES)
+    if (bytes.length > MAX_DRAFT_ATTACHMENT_BYTES)
       throw new DraftError('Attachment exceeds the 18 MB limit')
     const attachmentId = newId('att')
     if (inline && !INLINE_IMAGE_TYPES.includes(mimeType))
@@ -591,6 +584,46 @@ export class Drafts {
         part.contentId,
       )
     return part
+  }
+
+  listAttachments(id: string): ComposeAttachment[] {
+    return this.#attachments(id).map(({ id, filename, mimeType, size, contentId }) => ({
+      id,
+      filename,
+      mimeType,
+      size,
+      contentId,
+    }))
+  }
+
+  readAttachment(id: string, attachmentId: string) {
+    const part = this.#attachments(id).find((part) => part.id === attachmentId)
+    const bytes = part && this.#store.blobs.get(part.blob)
+    return bytes ? { content: bytes.toString('base64') } : null
+  }
+
+  #editAttachment(id: string, edit: DraftAttachmentEdit) {
+    const active = this.#attachments(id)
+    const target = edit.kind === 'add' ? undefined : active.find((part) => part.id === edit.id)
+    if (edit.kind !== 'add' && !target) throw new DraftError('No such draft attachment')
+    if (target?.contentId || target?.disposition === 'inline')
+      throw new DraftError('Edit inline attachments in the Desktop composer')
+
+    if (edit.kind !== 'remove') {
+      const { filename, mimeType, content } = edit.file
+      const bytes = Buffer.from(content, 'base64')
+      const others = active.filter((part) => part !== target)
+      if (others.length >= 100) throw new DraftError('A draft can have at most 100 attachments')
+      if (
+        others.reduce((size, part) => size + part.size, bytes.length) > MAX_DRAFT_ATTACHMENT_BYTES
+      )
+        throw new DraftError('Attachments exceed the 18 MB limit')
+
+      const part = this.addAttachment(id, filename, mimeType, bytes)
+      this.#db.prepare('UPDATE draft_attachment SET active = 1 WHERE id = ?').run(part.id)
+    }
+    if (target)
+      this.#db.prepare('UPDATE draft_attachment SET active = 0 WHERE id = ?').run(target.id)
   }
 
   inlineImage(id: string, contentId: string) {
@@ -955,11 +988,11 @@ export class Drafts {
         this.#providerDraft(accountId, location.id) ||
         this.#awaitingRemoval(accountId, location.id) ||
         this.#mirror.size > 0 ||
-        location.size > MAX_ATTACHMENT_BYTES * 2
+        location.size > MAX_DRAFT_ATTACHMENT_BYTES * 2
       )
         continue
       const source = await api.readDraft(location)
-      if (!source || source.raw.byteLength > MAX_ATTACHMENT_BYTES * 2) continue
+      if (!source || source.raw.byteLength > MAX_DRAFT_ATTACHMENT_BYTES * 2) continue
       const incoming = {
         location,
         hash: this.#store.blobs.put(source.raw),
@@ -1090,7 +1123,10 @@ export class Drafts {
     const resource = await api.getMessage(item.message.id, true)
     if (!resource?.labelIds?.includes('DRAFT') || !resource.payload) return
     const incoming = fromGmail(resource)
-    if (incoming.attachments.reduce((total, part) => total + part.size, 0) > MAX_ATTACHMENT_BYTES)
+    if (
+      incoming.attachments.reduce((total, part) => total + part.size, 0) >
+      MAX_DRAFT_ATTACHMENT_BYTES
+    )
       return
     const parts = await Promise.all(
       incoming.attachments.map(async (part) => {
@@ -1122,7 +1158,7 @@ export class Drafts {
     previous?: DraftRow,
     imap?: Omit<ImapContent, 'editorHtml' | 'editorText'> & { hash: string },
   ): void {
-    if (parts.reduce((total, part) => total + part.size, 0) > MAX_ATTACHMENT_BYTES) return
+    if (parts.reduce((total, part) => total + part.size, 0) > MAX_DRAFT_ATTACHMENT_BYTES) return
     transaction(this.#db, () => {
       const current = this.#providerDraft(accountId, providerId)
       if (
@@ -1463,13 +1499,17 @@ export class Drafts {
 
   async update(
     id: string,
-    patch: Omit<DraftInput, 'threadId' | 'accountId' | 'replyAll'>,
+    patch: Omit<DraftInput, 'threadId' | 'accountId' | 'replyAll'> & {
+      attachment?: DraftAttachmentEdit
+    },
     author: string,
     expectedRevision?: number,
   ): Promise<VersionedDraft> {
     const row = this.#row(id)
     if (!row) throw new DraftError(`No draft ${id}`)
     this.#checkEditable(id)
+    if (patch.attachment && expectedRevision === undefined)
+      throw new DraftError('Pass the revision returned by AMC when editing attachments')
     if (expectedRevision !== undefined && expectedRevision !== row.modseq)
       throw new DraftRevisionConflict(row.body_text, row.modseq)
     const doc = draftDocument(row.yjs, row.body_text)
@@ -1478,6 +1518,7 @@ export class Drafts {
       else if (patch.body !== row.body_text) editDraftText(doc, patch.body)
     }
     transaction(this.#db, () => {
+      if (patch.attachment) this.#editAttachment(id, patch.attachment)
       this.#db
         .prepare(
           `UPDATE draft SET to_json = ?, cc_json = ?, bcc_json = ?, subject = ?, body_text = ?,

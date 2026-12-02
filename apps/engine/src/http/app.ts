@@ -1,7 +1,13 @@
 import { existsSync, statfsSync } from 'node:fs'
 import { type RequestLogEnv, requestLogging } from '@amc/observability/hono'
 import type { Health, Me, PublicHealth, Scope } from '@amc/protocol'
-import { hasScope, MCP_CLI_AGENT_PATH, MCP_CLI_OWNER_PATH, PairRequest } from '@amc/protocol'
+import {
+  hasScope,
+  MAX_DRAFT_ATTACHMENT_BYTES,
+  MCP_CLI_AGENT_PATH,
+  MCP_CLI_OWNER_PATH,
+  PairRequest,
+} from '@amc/protocol'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import { type Handler, Hono, type MiddlewareHandler } from 'hono'
 import { HTTPException } from 'hono/http-exception'
@@ -285,6 +291,10 @@ export function createApp({
       const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,
+        // Draft uploads base64-encode the file inside a JSON-RPC envelope.
+        ...(hasScope(principal.scopes, 'draft') && !principal.threadId
+          ? { maxRequestBodySize: (MAX_DRAFT_ATTACHMENT_BYTES * 4) / 3 + 4096 }
+          : {}),
       })
       await server.connect(transport)
       return transport.handleRequest(c.req.raw)

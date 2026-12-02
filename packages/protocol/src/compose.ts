@@ -1,5 +1,7 @@
 import type { Address, Draft } from './mail.ts'
 
+export const MAX_DRAFT_ATTACHMENT_BYTES = 18 * 1024 * 1024
+
 export interface ComposeAttachment {
   id: string
   filename: string
