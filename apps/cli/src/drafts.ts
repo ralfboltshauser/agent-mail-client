@@ -145,8 +145,10 @@ function registerDraftAttachments(draft: Command, config: () => CliConfig, agent
       if (opts.json) return printJson(list)
       console.log(`${id} · revision ${list.revision}`)
       if (!list.attachments.length) console.log('No attachments.')
-      for (const part of list.attachments)
-        console.log(`${part.id} · ${part.filename} · ${part.size} bytes · ${part.mimeType}`)
+      for (const part of list.attachments) {
+        const filename = part.filename.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '�')
+        console.log(`${part.id} · ${filename} · ${part.size} bytes · ${part.mimeType}`)
+      }
     })
 
   attachment

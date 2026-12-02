@@ -633,7 +633,8 @@ it('drives drafts and organize through the CLI with paired, scoped and handoff c
       stderr: expect.stringContaining('The output file already exists'),
     })
 
-    const replacement = join(home, 'revised.txt')
+    const replacementName = `revised${String.fromCharCode(27)}.txt`
+    const replacement = join(home, replacementName)
     const replacementBytes = Buffer.alloc(4 * 1024 * 1024, 0x61)
     await writeFile(replacement, replacementBytes)
     expect(
@@ -652,12 +653,15 @@ it('drives drafts and organize through the CLI with paired, scoped and handoff c
     const second = await list()
     expect(second.attachments).toEqual([
       expect.objectContaining({
-        filename: 'revised.txt',
+        filename: replacementName,
         mimeType: 'text/plain',
         size: replacementBytes.length,
       }),
     ])
     expect(second.attachments[0].id).not.toBe(partId)
+    const plainList = await cli(owner.secret, [...draftAttachment, 'list', receipt.id])
+    expect(plainList.stdout).toContain('revised�.txt')
+    expect(plainList.stdout).not.toContain(String.fromCharCode(27))
     expect(await cli(owner.secret, [...draftAttachment, ...downloadDraft])).toMatchObject({
       code: 1,
       stderr: expect.stringContaining('Draft attachment unavailable'),
