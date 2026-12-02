@@ -27,6 +27,7 @@ const start = z.object({
   accountId: id.optional(),
   threadId: id.optional(),
   mode: z.enum(['new', 'reply', 'reply-all', 'forward']),
+  resume: z.boolean().optional(),
 })
 const edits = z.object({
   update: z.base64().max(2_000_000),

@@ -64,7 +64,7 @@ describe('migrate', () => {
     try {
       expect(migrate(db, { migrations: MIGRATIONS.filter(({ version }) => version <= 7) })).toBe(7)
       expect(MIGRATIONS.filter(({ version }) => version > 7).map(({ version }) => version)).toEqual(
-        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29],
+        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
       )
       db.exec(`
         INSERT INTO account (id, kind, address, credentials, created_at)
@@ -223,27 +223,62 @@ describe('migrate', () => {
         VALUES ('account', 'imap', 'owner@example.test', x'00', 0);
         INSERT INTO draft_mirror_removal (account_id, provider_draft_id, mirror_hash, draft_id)
         VALUES ('account', 'previous-uid', 'queued-hash', 'draft');
+        INSERT INTO outbox (id, draft_id, account_id, revision, rfc_id, subject, to_json,
+                            send_at, undo_until, status, next_at, detail)
+        VALUES ('sent', 'draft', 'account', 1, 'sent@example.test', 'Reply', '[]',
+                0, 0, 'sent', 0, '1 recipient(s) were rejected by SMTP.');
       `)
       expect(migrate(db)).toBe(latest)
       db.exec(`
         INSERT INTO draft_mirror_removal
         VALUES ('account', 'rollback-uid', 'rollback-hash', 'draft');
       `)
-      expect(
-        db.prepare('SELECT * FROM draft_mirror_removal ORDER BY provider_draft_id').all(),
-      ).toEqual([
+      expect(db.prepare('SELECT * FROM imap_draft_cleanup_pause').all()).toEqual([
         {
           account_id: 'account',
           draft_id: 'draft',
           provider_draft_id: 'previous-uid',
           mirror_hash: 'queued-hash',
         },
+      ])
+      expect(db.prepare('SELECT * FROM draft_mirror_removal').all()).toEqual([
         {
           account_id: 'account',
           draft_id: 'draft',
           provider_draft_id: 'rollback-uid',
           mirror_hash: 'rollback-hash',
         },
+      ])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('preserves verified and refused cleanup identities across IMAP draft finalization', () => {
+    const db = openDatabase(':memory:')
+    try {
+      migrate(db, { migrations: MIGRATIONS.filter(({ version }) => version <= 29) })
+      db.exec(`
+        INSERT INTO account (id, kind, address, credentials, created_at)
+        VALUES ('account', 'imap', 'owner@example.test', x'00', 0);
+        INSERT INTO draft (id, account_id, subject, last_author, created_at, updated_at, modseq)
+        VALUES ('draft', 'account', 'Reply', 'owner', 0, 0, 123);
+        INSERT INTO imap_draft_cleanup_pause VALUES ('account', 'paused-uid', 'source-hash', 'draft');
+        INSERT INTO draft_mirror_removal VALUES ('account', 'unknown-uid', NULL, 'draft');
+      `)
+      expect(migrate(db)).toBe(latest)
+      expect(db.prepare("SELECT modseq FROM draft WHERE id = 'draft'").get()).toEqual({
+        modseq: 123,
+      })
+      expect(db.prepare("SELECT entity_id FROM change_log WHERE entity = 'draft'").all()).toEqual([
+        { entity_id: 'draft' },
+      ])
+      db.exec("DELETE FROM draft WHERE id = 'draft'")
+      expect(db.prepare('SELECT mirror_hash FROM imap_draft_cleanup_pause').all()).toEqual([
+        { mirror_hash: 'source-hash' },
+      ])
+      expect(db.prepare('SELECT mirror_hash FROM draft_mirror_removal').all()).toEqual([
+        { mirror_hash: null },
       ])
     } finally {
       db.close()

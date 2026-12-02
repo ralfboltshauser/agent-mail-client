@@ -127,10 +127,6 @@ export function imapDraftMirror(
   return {
     imap: true,
     draftIdAt: (folder, uid, uidValidity) => api.draftId(folder, uid, uidValidity),
-    saveDraft: async ({ raw }) => {
-      const saved = await api.saveDraft(raw)
-      return { ...saved, message: { ...saved.message, threadId: '' } }
-    },
     deleteDraft: (id, sourceHash) => api.deleteDraft(id, sourceHash ?? null, currentEndpoint),
   }
 }

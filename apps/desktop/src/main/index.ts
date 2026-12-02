@@ -831,26 +831,44 @@ function registerComposeIpc() {
   const compose = '/v1/compose'
   const draftPath = composeDraftPath
   const signaturePath = (id: string) => `${compose}/signature/${encodeURIComponent(id)}`
-  handle('amc:startCompose', (_e, body: ComposeStart) =>
-    requireEngine().request(`${compose}/drafts`, { method: 'POST', body }),
-  )
+  handle('amc:startCompose', async (_e, body: ComposeStart) => {
+    const client = requireEngine()
+    if (body.resume) await draftRecovery
+    if (engine !== client) throw new Error('The Engine pairing changed')
+    const draft = await client.request<ComposeDraft>(`${compose}/drafts`, { method: 'POST', body })
+    if (engine !== client) throw new Error('The Engine pairing changed')
+    if (!body.resume) return draft
+    const replayed = await openReplica().draftUpdates.recover(client, draft.id)
+    if (engine !== client) throw new Error('The Engine pairing changed')
+    if (!replayed) return draft
+    const updated = await client.get<ComposeDraft>(draftPath(draft.id), {
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (engine !== client) throw new Error('The Engine pairing changed')
+    return updated
+  })
   handle(
     'amc:composeDrafts',
     async () =>
       (await requireEngine().get<{ drafts: VersionedDraft[] }>(`${compose}/drafts`)).drafts,
   )
-  handle('amc:composeDraft', async (_e, id: string, engineOrigin?: string) => {
-    const client = requireEngine()
-    if (engineOrigin !== undefined && !sameMailEngine({ engineOrigin }, client.baseUrl))
-      throw new Error('This link points to a different AMC Engine.')
-    await draftRecovery
-    if (engine !== client) throw new Error('The Engine pairing changed')
-    const draft = await client.get<ComposeDraft>(draftPath(id), {
-      signal: AbortSignal.timeout(15_000),
-    })
-    if (engine !== client) throw new Error('The Engine pairing changed')
-    return draft
-  })
+  handle(
+    'amc:composeDraft',
+    async (_e, id: string, engineOrigin?: string, recoverPending?: boolean) => {
+      const client = requireEngine()
+      if (engineOrigin !== undefined && !sameMailEngine({ engineOrigin }, client.baseUrl))
+        throw new Error('This link points to a different AMC Engine.')
+      await draftRecovery
+      if (engine !== client) throw new Error('The Engine pairing changed')
+      if (recoverPending) await openReplica().draftUpdates.recover(client, id)
+      if (engine !== client) throw new Error('The Engine pairing changed')
+      const draft = await client.get<ComposeDraft>(draftPath(id), {
+        signal: AbortSignal.timeout(15_000),
+      })
+      if (engine !== client) throw new Error('The Engine pairing changed')
+      return draft
+    },
+  )
   handle('amc:composeDraftByMessage', async (_e, messageId: string, imapRevision?: string) => {
     const client = requireEngine()
     const recovering = draftRecovery

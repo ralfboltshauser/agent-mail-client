@@ -180,6 +180,7 @@ export function MailWorkspace({
     actionableThread,
     selectedId,
     accountId ?? accounts[0]?.id,
+    accounts,
     review.onQueued,
   )
   const { openingComposer, openDraft, startCompose, setMinimised, inlineThreadId } = compose
@@ -474,6 +475,7 @@ export function MailWorkspace({
                 scrollRef={readerFocus.scroll}
                 expanded={expanded}
                 onEditDraft={compose.openDraftByMessage}
+                onOpenEngineDraft={compose.openEngineDraft}
                 draftEditingDisabled={Boolean(
                   (compose.draft && !inlineThreadId) || openingComposer,
                 )}

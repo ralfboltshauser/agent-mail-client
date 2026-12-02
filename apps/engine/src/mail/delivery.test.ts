@@ -5,7 +5,7 @@ import { AccessTokens, GMAIL_SCOPE } from '../providers/gmail/oauth.ts'
 import { QuotaLimiter } from '../providers/gmail/ratelimit.ts'
 import type { ImapCredentials } from '../providers/imap/client.ts'
 import { FakeImap } from '../providers/imap/fake.ts'
-import { ImapProvider } from '../providers/imap/provider.ts'
+import { draftSourceHash, ImapProvider } from '../providers/imap/provider.ts'
 import { gmailDelivery, imapDelivery, imapDraftMirror } from './delivery.ts'
 import type { FrozenMessage } from './outbox.ts'
 
@@ -81,18 +81,28 @@ it('confirms a lost SMTP response only after an exact Sent Message-ID match', as
   expect(sendMail).toHaveBeenCalledOnce()
 })
 
-it('mirrors an IMAP draft and removes only the recorded UID under UIDPLUS', async () => {
+it('removes only the recorded IMAP draft UID under UIDPLUS', async () => {
   const imap = new FakeImap()
-  imap.addFolder('Drafts', '\\Drafts')
-  const mirror = imapDraftMirror(new ImapProvider(credentials, () => imap.client))
-  const raw = 'Message-ID: <draft@example.test>\r\n\r\nDraft'
-  await expect(mirror.saveDraft({ raw })).rejects.toThrow('UID EXPUNGE')
-  expect(imap.appended).toHaveLength(0)
+  const folder = imap.addFolder('Drafts', '\\Drafts')
+  const provider = new ImapProvider(credentials, () => imap.client)
+  const uid = imap.add('Drafts', 'Message-ID: <draft@example.test>', 'Draft', ['\\Draft'])
+  const other = imap.add('Drafts', 'Message-ID: <other@example.test>', 'Other', ['\\Draft'])
+  const source = folder.messages.get(uid)?.source
+  if (!source) throw new Error('Missing legacy provider copy')
+  const id = provider.draftId('Drafts', uid, String(folder.validity))
+  const hash = draftSourceHash(source)
+  const mirror = imapDraftMirror(provider)
+  expect(await mirror.deleteDraft(id, hash)).toBe('expunge-unsupported')
+  expect([...folder.messages.keys()]).toEqual([uid, other])
   imap.capabilities.set('UIDPLUS', true)
-  const saved = await mirror.saveDraft({ raw })
-  expect(imap.folder('Drafts').messages.size).toBe(1)
-  await mirror.deleteDraft(saved.id, saved.sourceHash)
-  expect(imap.folder('Drafts').messages.size).toBe(0)
+  const expunge = vi
+    .spyOn(imap.client, 'uidExpunge')
+    .mockRejectedValueOnce(new Error('Expunge refused'))
+  expect(await mirror.deleteDraft(id, hash)).toBe('expunge-refused')
+  expect(folder.messages.get(uid)?.flags.has('\\Deleted')).toBe(false)
+  expunge.mockRestore()
+  expect(await mirror.deleteDraft(id, hash)).toBe('removed')
+  expect([...folder.messages.keys()]).toEqual([other])
 })
 
 it('reports definitive SMTP failures and keeps a lost DATA reply in reconciliation', async () => {

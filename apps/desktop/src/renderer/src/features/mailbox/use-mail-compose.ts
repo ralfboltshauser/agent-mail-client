@@ -1,4 +1,5 @@
 import {
+  type AccountSummary,
   type ComposeDraft,
   type ComposeStart,
   DRAFT_RECOVERY_PENDING,
@@ -6,7 +7,7 @@ import {
   THREAD_DRAFT_UNAVAILABLE,
   type ThreadSummary,
 } from '@amc/protocol'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { ComposerFocus } from '@/components/composer'
 import { DRAFT_POLL_INTERVAL, isMissingDraft } from '@/features/composer/draft-availability'
@@ -19,6 +20,7 @@ export function useMailCompose(
   thread: ThreadSummary | null,
   selectedId: string | null,
   composeAccountId: string | undefined,
+  accounts: readonly Pick<AccountSummary, 'id' | 'kind'>[],
   onQueued?: (item: OutboxItem, elapsed: number) => (() => void) | undefined,
 ) {
   const [draft, setDraft] = useState<ComposeDraft | null>(null)
@@ -32,6 +34,10 @@ export function useMailCompose(
   const opening = useRef(false)
   const [minimised, setMinimised] = useState<{ id: string; subject: string } | null>(null)
   const minimisedId = minimised?.id
+  const selection = useRef(selectedId)
+  useLayoutEffect(() => {
+    selection.current = selectedId
+  }, [selectedId])
 
   useEffect(() => {
     if (!minimisedId || draft || openingComposer) return
@@ -93,7 +99,17 @@ export function useMailCompose(
           }
         }
         const next = await load()
-        if (draft && inlineThreadId && next.id !== draft.id) rememberReply(inlineThreadId, draft.id)
+        if (inline && next.threadId && next.threadId !== selection.current) {
+          rememberReply(next.threadId, next.id)
+          return next
+        }
+        if (
+          draft &&
+          inlineThreadId &&
+          next.id !== draft.id &&
+          (!inline || next.threadId !== inlineThreadId)
+        )
+          rememberReply(inlineThreadId, draft.id)
         if (next.threadId) forgetReply(next.threadId, next.id)
         if (replyThreadId && id) forgetReply(replyThreadId, id)
         setInlineDraftId(inline ? next.id : undefined)
@@ -135,6 +151,20 @@ export function useMailCompose(
       void loadDraft(() => getAmc().composeDraftByMessage(messageId, imapRevision)),
     [loadDraft],
   )
+  const openEngineDraft = useCallback(
+    (id: string) => {
+      if (draft?.id === id) {
+        composerFocus.current?.focus()
+        return
+      }
+      void loadDraft(() => getAmc().composeDraft(id, undefined, true), {
+        id,
+        inline: true,
+        preserveMinimised: true,
+      })
+    },
+    [draft, loadDraft],
+  )
 
   useEffect(() => {
     const id = selectedId ? parkedReplies.get(selectedId) : undefined
@@ -143,6 +173,7 @@ export function useMailCompose(
       !id ||
       !selectedId ||
       openingComposer ||
+      inlineThreadId === selectedId ||
       (draft && !inlineThreadId) ||
       resumeAttempt.current === id
     )
@@ -158,8 +189,16 @@ export function useMailCompose(
 
   const startCompose = async (mode: ComposeStart['mode'], explicitTarget?: ThreadSummary) => {
     const target = explicitTarget ?? thread
-    const inline = !explicitTarget && (mode === 'reply' || mode === 'reply-all')
-    if (inline && inlineThreadId && inlineThreadId === target?.id) {
+    const replying = mode === 'reply' || mode === 'reply-all'
+    const inline = !explicitTarget && replying
+    const resume =
+      replying && accounts.some(({ id, kind }) => id === target?.accountId && kind === 'imap')
+    if (
+      inline &&
+      inlineThreadId &&
+      inlineThreadId === target?.id &&
+      (!resume || !draft?.replyMode || draft.replyMode === mode)
+    ) {
       composerFocus.current?.focus()
       return
     }
@@ -170,7 +209,7 @@ export function useMailCompose(
       toast.error('Add an Account before composing.')
       return
     }
-    if (inline && target) {
+    if (inline && target && !resume) {
       const id = parkedReplies.get(target.id)
       if (id)
         return loadDraft(() => getAmc().composeDraft(id), {
@@ -185,6 +224,7 @@ export function useMailCompose(
           mode,
           accountId: from,
           threadId: mode === 'new' ? undefined : target?.id,
+          ...(resume && { resume: true }),
         }),
       { inline, preserveMinimised: true },
     )
@@ -214,6 +254,7 @@ export function useMailCompose(
     openDraft,
     openLinkedDraft,
     openDraftByMessage,
+    openEngineDraft,
     startCompose,
     queued,
   }

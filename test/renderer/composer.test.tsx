@@ -72,6 +72,77 @@ it('retries opening the exact draft from the thread without losing the draft car
   )
 })
 
+it('reopens a saved IMAP reply by Engine ID from a fresh workspace', async () => {
+  const adapter = rendererAdapter()
+  const { api } = adapter
+  const existing = {
+    ...(await api.composeDraft('draft-1')),
+    threadId: 'thread-1',
+    engineOnly: true,
+    subject: 'Saved IMAP reply',
+  }
+  const alternative = { ...existing, id: 'other-draft', subject: 'Another saved reply' }
+  const readThread = api.thread.getMockImplementation()
+  if (!readThread) throw new Error('Missing thread fixture')
+  api.thread.mockImplementation(async (id) => {
+    const detail = await readThread(id)
+    return id === existing.threadId && detail
+      ? { ...detail, drafts: [existing, alternative] }
+      : detail
+  })
+  await mount(adapter)
+  const [edit, editAlternative] = screen.getAllByRole('button', { name: 'Edit saved draft' })
+  if (!edit || !editAlternative) throw new Error('Expected both saved replies in the thread')
+  const opening = deferred<typeof existing>()
+  api.composeDraft.mockClear().mockReturnValueOnce(opening.promise)
+  await act(async () => {
+    edit.focus()
+    fireEvent.click(edit)
+    adapter.emitChanged()
+  })
+  expect(screen.getAllByRole('button', { name: 'Edit saved draft' })[0]).toBe(edit)
+  expect(document.activeElement).toBe(edit)
+  expect(api.composeDraft).toHaveBeenCalledExactlyOnceWith(existing.id, undefined, true)
+  expect(api.startCompose).not.toHaveBeenCalled()
+  await act(async () => opening.resolve(existing))
+  const composer = within(screen.getByRole('region', { name: 'Reply draft' }))
+  expect(document.activeElement).toBe(composer.getByRole('textbox', { name: 'Message body' }))
+  api.composeDraft.mockResolvedValueOnce(alternative)
+  await act(async () => fireEvent.click(editAlternative))
+  expect(api.composeDraft.mock.calls).toEqual([
+    [existing.id, undefined, true],
+    [alternative.id, undefined, true],
+  ])
+  expect(
+    within(screen.getByRole('region', { name: 'Reply draft' })).getByRole('textbox', {
+      name: 'Message body',
+    }),
+  ).toBe(document.activeElement)
+})
+
+it('opens Reply All separately from the active IMAP Reply', async () => {
+  const adapter = rendererAdapter()
+  const { api } = adapter
+  const accounts = await api.accounts()
+  api.accounts.mockResolvedValue(accounts.map((account) => ({ ...account, kind: 'imap' })))
+  const draft = await api.composeDraft('draft-1')
+  api.startCompose
+    .mockResolvedValueOnce({ ...draft, threadId: 'thread-1', replyMode: 'reply' })
+    .mockResolvedValueOnce({
+      ...draft,
+      id: 'reply-all',
+      threadId: 'thread-1',
+      replyMode: 'reply-all',
+    })
+  await mount(adapter)
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reply' })))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reply all' })))
+  expect(api.startCompose.mock.calls.map(([input]) => [input.mode, input.resume])).toEqual([
+    ['reply', true],
+    ['reply-all', true],
+  ])
+})
+
 it.each([
   ['c', 'new', 'To'],
   ['f', 'forward', 'To'],

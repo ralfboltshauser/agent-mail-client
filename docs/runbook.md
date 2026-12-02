@@ -290,6 +290,10 @@ with existing permission to read that Thread.
 
 ## IMAP Draft replacements
 
+AMC saves working IMAP drafts on the Host. Open them from the thread, Drafts,
+or a draft link. Other clients can open drafts saved in the provider's Drafts
+folder. AMC imports those drafts and tracks the source separately.
+
 AMC reconnects a clean draft to a new UID in the same Drafts folder when
 exactly one replacement has the same full message bytes. This also works
 after a UIDVALIDITY reset. When the bytes differ or several copies match,
@@ -303,6 +307,11 @@ acceptance for every recipient. A Sent-folder lookup can confirm that a
 message was sent, but provides no per-recipient acceptance evidence.
 Removal requires a matching UIDVALIDITY, UID, Draft flag, and full message
 hash, plus server support for UID EXPUNGE.
+
+AMC queues verified cleanup of older AMC-created provider copies after SMTP
+accepts every recipient. Cleanup records inherited from completed drafts on
+older releases require review because they lack that receipt evidence. A
+refused cleanup records the reason in the Engine journal.
 
 ## Rolling back
 

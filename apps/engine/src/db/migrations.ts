@@ -860,4 +860,47 @@ export const MIGRATIONS: readonly Migration[] = [
         SELECT account_id, provider_draft_id, draft_id FROM imap_draft_cleanup_pause;
     `,
   },
+  {
+    version: 30,
+    name: 'Keep IMAP cleanup records after a draft closes',
+    sql: `
+      ALTER TABLE draft ADD COLUMN compose_mode TEXT;
+      ALTER TABLE draft ADD COLUMN reply_target_id TEXT;
+      DROP VIEW draft_cleanup_target;
+      DROP INDEX imap_draft_cleanup_pause_draft;
+      ALTER TABLE imap_draft_cleanup_pause RENAME TO previous_imap_draft_cleanup_pause;
+      CREATE TABLE imap_draft_cleanup_pause (
+        account_id TEXT NOT NULL REFERENCES account (id) ON DELETE CASCADE,
+        provider_draft_id TEXT NOT NULL,
+        mirror_hash TEXT,
+        draft_id TEXT NOT NULL,
+        PRIMARY KEY (account_id, provider_draft_id)
+      ) STRICT;
+      INSERT INTO imap_draft_cleanup_pause SELECT * FROM previous_imap_draft_cleanup_pause;
+      DROP TABLE previous_imap_draft_cleanup_pause;
+      -- The old queue cannot distinguish explicit discard from a completed send
+      -- with partial or unknown recipient acceptance. Keep detached copies for review.
+      CREATE TEMP TABLE detached_imap_cleanup AS
+        SELECT r.* FROM draft_mirror_removal r
+        JOIN account a ON a.id = r.account_id
+        WHERE a.kind = 'imap' AND NOT EXISTS (SELECT 1 FROM draft d WHERE d.id = r.draft_id);
+      INSERT OR IGNORE INTO imap_draft_cleanup_pause SELECT * FROM detached_imap_cleanup;
+      DELETE FROM draft_mirror_removal
+        WHERE (account_id, provider_draft_id) IN (
+          SELECT account_id, provider_draft_id FROM detached_imap_cleanup
+        );
+      DROP TABLE detached_imap_cleanup;
+      CREATE INDEX imap_draft_cleanup_pause_draft
+        ON imap_draft_cleanup_pause (draft_id, account_id);
+      CREATE VIEW draft_cleanup_target AS
+        SELECT account_id, provider_draft_id, draft_id FROM draft_mirror_removal
+        UNION ALL
+        SELECT account_id, provider_draft_id, draft_id FROM imap_draft_cleanup_pause;
+      -- Publish the changed projection without changing a reviewed draft revision.
+      INSERT INTO change_log (entity, entity_id, op, at)
+        SELECT 'draft', d.id, 'upsert', unixepoch() * 1000 FROM draft d
+        JOIN account a ON a.id = d.account_id
+        WHERE a.kind = 'imap' AND d.provider_draft_id IS NULL AND d.imap_content IS NULL;
+    `,
+  },
 ]

@@ -46,6 +46,21 @@ export function draftSourceHash(raw: Buffer): string {
   return createHash('sha256').update(raw).digest('hex')
 }
 
+export type ImapDraftRemoval =
+  | 'removed'
+  | 'absent'
+  | 'missing-source-hash'
+  | 'endpoint-changed'
+  | 'expunge-unsupported'
+  | 'uidvalidity-changed'
+  | 'flags-changed'
+  | 'source-unavailable'
+  | 'source-changed'
+  | 'store-refused'
+  | 'post-store-verification'
+  | 'expunge-refused'
+  | 'mutation-uncertain'
+
 export class SmtpRejection extends Error {}
 
 function smtpRejection(error: unknown): SmtpRejection | null {
@@ -205,74 +220,70 @@ export class ImapProvider {
     })
   }
 
-  saveDraft(raw: string): Promise<{ id: string; message: { id: string }; sourceHash: string }> {
-    return this.#withImap(async (client) => {
-      const folder = mapFolders(await client.list()).find(
-        (folder) => folder.label.providerId === 'DRAFT',
-      )
-      if (!folder) throw new Error('No IMAP Drafts folder')
-      if (!this.#supportsUidExpunge(client))
-        throw new Error('IMAP Draft replacement needs UID EXPUNGE')
-      const source = Buffer.from(raw)
-      const result = await client.append(folder.path, source, ['\\Draft', '\\Seen'])
-      if (!result || !result.uid || !result.uidValidity)
-        throw new Error('No UID for saved IMAP draft')
-      const id = this.draftId(folder.path, result.uid, String(result.uidValidity))
-      return { id, message: { id }, sourceHash: draftSourceHash(source) }
-    })
-  }
-
   async deleteDraft(
     id: string,
     sourceHash: string | null,
     currentEndpoint: () => string | undefined = () => this.draftEndpoint,
-  ): Promise<boolean> {
+  ): Promise<ImapDraftRemoval> {
+    if (!sourceHash) return 'missing-source-hash'
     const location = JSON.parse(id) as ImapMessageLocation & { endpoint?: string }
-    if (
-      !sourceHash ||
-      location.endpoint !== this.draftEndpoint ||
-      location.endpoint !== currentEndpoint()
-    )
-      return false
+    if (location.endpoint !== this.draftEndpoint || location.endpoint !== currentEndpoint())
+      return 'endpoint-changed'
     return this.#withImap(async (client) => {
-      if (!this.#supportsUidExpunge(client)) return false
+      if (!this.#supportsUidExpunge(client)) return 'expunge-unsupported'
       const mailbox = await client.mailboxOpen(location.folder)
-      if (String(mailbox.uidValidity) !== location.uidValidity) return false
-      let matches = false
-      for await (const draft of client.fetch(
-        String(location.uid),
-        { flags: true, source: true },
-        { uid: true },
-      )) {
-        matches =
-          draft.uid === location.uid &&
-          !!draft.source &&
-          !!draft.flags &&
-          draft.flags.has('\\Draft') &&
-          !draft.flags.has('\\Deleted') &&
-          draftSourceHash(draft.source) === sourceHash
-      }
-      if (!matches || location.endpoint !== currentEndpoint()) return false
+      if (String(mailbox.uidValidity) !== location.uidValidity) return 'uidvalidity-changed'
       const uid = String(location.uid)
       const options = { uid: true }
-      if (!(await client.messageFlagsAdd(uid, ['\\Deleted'], options))) return false
-      // Flag changes can arrive after the source read. Check again after STORE,
-      // immediately before UID EXPUNGE, which only tests for \\Deleted server-side.
-      matches = false
-      for await (const draft of client.fetch(uid, { flags: true }, options)) {
-        if (
-          draft.uid === location.uid &&
-          draft.flags?.has('\\Draft') &&
-          draft.flags.has('\\Deleted') &&
-          location.endpoint === currentEndpoint()
-        ) {
-          matches = true
-          break
-        }
+      let verification: ImapDraftRemoval | undefined = 'absent'
+      for await (const draft of client.fetch(uid, { flags: true, source: true }, options)) {
+        if (draft.uid !== location.uid) continue
+        if (!draft.flags?.has('\\Draft') || draft.flags.has('\\Deleted')) return 'flags-changed'
+        if (!draft.source) return 'source-unavailable'
+        if (draftSourceHash(draft.source) !== sourceHash) return 'source-changed'
+        verification = undefined
       }
-      if (matches && location.endpoint === currentEndpoint()) return client.uidExpunge(location.uid)
-      await client.messageFlagsRemove(uid, ['\\Deleted'], options)
-      return false
+      if (verification) return verification
+      if (location.endpoint !== currentEndpoint()) return 'endpoint-changed'
+      try {
+        if (!(await client.messageFlagsAdd(uid, ['\\Deleted'], options))) return 'store-refused'
+        const readTarget = async () => {
+          for await (const draft of client.fetch(uid, { flags: true, source: true }, options)) {
+            if (draft.uid === location.uid) return draft
+          }
+        }
+        const isExact = (draft: Awaited<ReturnType<typeof readTarget>>) =>
+          location.endpoint === currentEndpoint() &&
+          !!draft?.source &&
+          draftSourceHash(draft.source) === sourceHash
+        // UID EXPUNGE tests only the Deleted flag. Verify the source again after STORE.
+        const afterStore = await readTarget()
+        if (!isExact(afterStore) || !afterStore?.flags?.has('\\Deleted'))
+          return 'mutation-uncertain'
+        const stillDraft = afterStore.flags.has('\\Draft')
+        if (stillDraft) {
+          let expunged = false
+          try {
+            expunged = await client.uidExpunge(location.uid)
+          } catch {
+            if (!client.usable) return 'mutation-uncertain'
+          }
+          const remaining = await readTarget()
+          if (!remaining && location.endpoint === currentEndpoint())
+            return expunged ? 'removed' : 'absent'
+          if (!isExact(remaining) || !remaining?.flags) return 'mutation-uncertain'
+          if (!remaining.flags.has('\\Deleted')) return 'expunge-refused'
+        }
+        // Clear the flag we set only while the target still has the verified identity.
+        if (location.endpoint !== currentEndpoint()) return 'mutation-uncertain'
+        return (await client.messageFlagsRemove(uid, ['\\Deleted'], options))
+          ? stillDraft
+            ? 'expunge-refused'
+            : 'post-store-verification'
+          : 'mutation-uncertain'
+      } catch {
+        return 'mutation-uncertain'
+      }
     })
   }
 
