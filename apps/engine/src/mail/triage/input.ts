@@ -1,13 +1,15 @@
 import type { BucketConfidence, BucketStorageKey } from '@amc/protocol'
 import type { Db } from '../../db/database.ts'
 
-// Keep the arrival identity independent of Sender parsing and Sent-evidence readiness.
-export const latestInboxMessageSql = `(
-  SELECT m.id FROM message m WHERE m.thread_id = t.id
-    AND EXISTS (SELECT 1 FROM json_each(m.label_ids) WHERE value = m.account_id || ':INBOX')
+export const incomingInboxLabelsSql = `EXISTS (
+    SELECT 1 FROM json_each(m.label_ids) WHERE value = m.account_id || ':INBOX')
     AND NOT EXISTS (SELECT 1 FROM json_each(m.label_ids)
       WHERE value IN (m.account_id || ':SENT', m.account_id || ':DRAFT',
-        m.account_id || ':SPAM', m.account_id || ':TRASH'))
+        m.account_id || ':SPAM', m.account_id || ':TRASH'))`
+
+// Keep the arrival identity independent of Sender parsing and Sent-evidence readiness.
+export const latestInboxMessageSql = `(
+  SELECT m.id FROM message m WHERE m.thread_id = t.id AND ${incomingInboxLabelsSql}
   ORDER BY coalesce(m.delivered_at, m.sent_at) DESC, m.id DESC LIMIT 1
 )`
 

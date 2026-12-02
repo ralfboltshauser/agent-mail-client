@@ -43,6 +43,7 @@ import { gmailDestination, imapDestination, managedDestination } from './senders
 import { isOwnerAddress, normalizeSender, scanSenderEnvelopes } from './senders/index.ts'
 import { labelId, type MailStore, messageId } from './store.ts'
 import { filterWorkAllowed, markRestored } from './triage/filtering.ts'
+import { incomingInboxLabelsSql } from './triage/input.ts'
 
 const INTERNAL = 'engine'
 const IMAP_SNOOZE_INBOX = 'Snooze is only available for IMAP threads in the Inbox'
@@ -356,6 +357,33 @@ export class Mutations {
     return transaction(this.#db, () =>
       requests.map((request) => this.#submit(principal, request, allowTrash)),
     )
+  }
+
+  archiveConfirmedReply(id: string, threadId: string): void {
+    const start = performance.now()
+    try {
+      transaction(this.#db, () => {
+        const messages = this.#db
+          .prepare(`SELECT m.id FROM message m WHERE m.thread_id = ? AND ${incomingInboxLabelsSql}
+            ORDER BY m.id`)
+          .all(threadId) as { id: string }[]
+        if (!messages.length) return
+        const reviewedInboxMessageIds = messages.map((message) => message.id)
+        this.#submit(
+          INTERNAL,
+          { id, action: { kind: 'archive', threadId, reviewedInboxMessageIds } },
+          false,
+        )
+      })
+    } catch (error) {
+      // Keep the confirmed send and handled marker if the archive savepoint fails.
+      if (!(error instanceof MutationError))
+        this.#log.log('warn', 'mutation.action.finished', {
+          outcome: 'failed',
+          durationMs: performance.now() - start,
+          recovered: false,
+        })
+    }
   }
 
   lookup(principal: string, ids: string[]): MutationResult[] {

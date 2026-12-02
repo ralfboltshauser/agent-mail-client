@@ -25,7 +25,7 @@ import { Mutations } from './mail/mutations.ts'
 import { Outbox } from './mail/outbox.ts'
 import { MailQueries } from './mail/queries.ts'
 import { MailStore } from './mail/store.ts'
-import { correctionActions, markConfirmedReply } from './mail/triage/corrections.ts'
+import { correctionActions } from './mail/triage/corrections.ts'
 import { ERASURE_LEDGER_FILE, openErasureLedger } from './mail/triage/erasure.ts'
 import { backfillLegacyBatch } from './mail/triage/legacy.ts'
 import { startPurgeMaintenance } from './mail/triage/purge-maintenance.ts'
@@ -240,6 +240,11 @@ async function main(argv: string[]) {
           },
           log,
         )
+        const mutations = new Mutations(store, (accountId) => sync.gmailApi(accountId), log, {
+          snoozeEnabled,
+          imap: (accountId, work) => sync.organiseImap(accountId, work),
+          imapScreeningCapability: (accountId) => sync.imapScreeningCapability(accountId),
+        })
         // The durable claim must reach disk before a provider may accept a send.
         db.exec('PRAGMA synchronous = FULL')
         const outbox = new Outbox(
@@ -250,18 +255,10 @@ async function main(argv: string[]) {
             const imap = sync.imapProvider(accountId)
             return imap ? imapDelivery(imap) : null
           },
-          (message, id, receipt) => {
-            publishSent(store, drafts, message, id, receipt)
-            markConfirmedReply(store, message, id, receipt)
-          },
+          (message, id, receipt) => publishSent(store, drafts, mutations, message, id, receipt),
           Date.now,
           { log, status: diagnostics.outbox },
         )
-        const mutations = new Mutations(store, (accountId) => sync.gmailApi(accountId), log, {
-          snoozeEnabled,
-          imap: (accountId, work) => sync.organiseImap(accountId, work),
-          imapScreeningCapability: (accountId) => sync.imapScreeningCapability(accountId),
-        })
         const stopping = new AbortController()
         setMaxListeners(0, stopping.signal)
         let editorScript: Promise<string> | undefined
