@@ -22,6 +22,7 @@ import { silentLog, tempDir, testConfig, testDb } from '../test-support.ts'
 import { gmailDelivery, imapDelivery, imapDraftMirror, publishSent } from './delivery.ts'
 import { type DraftMirror, Drafts } from './drafts.ts'
 import { buildMessage } from './mime.ts'
+import { Mutations } from './mutations.ts'
 import { type Delivery, Outbox } from './outbox.ts'
 import { MailQueries } from './queries.ts'
 import { MailStore } from './store.ts'
@@ -38,11 +39,12 @@ function setup(imap?: { mirror: () => DraftMirror | null; delivery: () => Delive
     "INSERT INTO account (id, kind, address, credentials, created_at) VALUES (?, 'gmail', ?, X'00', 0)",
   ).run(account, gmail.address)
   const drafts = new Drafts(db, store, (id) => (id === account ? gmail : (imap?.mirror() ?? null)))
+  const mutations = new Mutations(store, (id) => (id === account ? gmail : null), silentLog)
   let now = 50_000
   const outbox = new Outbox(
     db,
     (id) => (id === account ? gmailDelivery(gmail) : (imap?.delivery() ?? null)),
-    (message, id, receipt) => publishSent(store, drafts, message, id, receipt),
+    (message, id, receipt) => publishSent(store, drafts, mutations, message, id, receipt),
     () => now,
   )
   const token = issueToken(db, {
@@ -82,6 +84,7 @@ function setup(imap?: { mirror: () => DraftMirror | null; delivery: () => Delive
     app,
     token,
     outbox,
+    mutations,
     advance: (ms: number) => {
       now += ms
     },
@@ -100,10 +103,11 @@ function edit(draft: ComposeDraft, text: string) {
 }
 
 it('composes a threaded Gmail reply, merges Yjs updates, schedules, and publishes once after a lost response', async () => {
-  const { account, call, db, drafts, gmail, store, queries, outbox, advance } = setup()
+  const { account, call, db, drafts, gmail, store, queries, outbox, mutations, advance } = setup()
   const sender = { address: 'sender@example.test', name: 'Sender' }
   const recipient = { address: 'other@example.test', name: null }
   const rfcId = 'message@example.test'
+  gmail.add('original', { threadId: 'thread' })
   store.putMessage(account, [gmail.address], {
     providerId: 'original',
     providerThreadId: 'thread',
@@ -210,9 +214,16 @@ it('composes a threaded Gmail reply, merges Yjs updates, schedules, and publishe
   advance(1)
   await outbox.runDue()
   expect(outbox.get(item.id)?.status).toBe('dispatching')
+  await mutations.tick()
+  expect(gmail.messages.get('original')?.labelIds).toContain('INBOX')
   advance(15_000)
   await outbox.runDue()
   expect(outbox.get(item.id)?.status).toBe('sent')
+  expect(queries.threadSummary('gmail:thread')?.inInbox).toBe(false)
+  gmail.add('new-arrival', { threadId: 'thread' })
+  await mutations.tick()
+  expect(gmail.messages.get('original')?.labelIds).not.toContain('INBOX')
+  expect(gmail.messages.get('new-arrival')?.labelIds).toContain('INBOX')
   expect(send).toHaveBeenCalledOnce()
   expect(sentMime?.messageId).toBe(`<${item.messageId}>`)
   expect(sentMime?.inReplyTo).toBe(`<${rfcId}>`)
@@ -873,6 +884,97 @@ function draftCredentials(host = 'imap.example.test') {
     smtpSavesSent: true,
   }
 }
+
+it.each([
+  'accepted',
+  'without Archive',
+  'queue error',
+  'partial',
+  'reconciled',
+  'cancelled',
+] as const)(
+  'only queues IMAP reply archiving after full acceptance with a supported folder (%s)',
+  async (scenario) => {
+    const delivery: Delivery = {
+      send: async () => {
+        if (scenario === 'reconciled') throw new Error('Lost SMTP response')
+        return {
+          kind: 'accepted',
+          receipt: {
+            providerId: 'sent',
+            providerThreadId: 'thread',
+            allRecipientsAccepted: scenario !== 'partial',
+          },
+        }
+      },
+      find: async () => ({ providerId: 'sent', providerThreadId: 'thread' }),
+    }
+    const { db, store, gmail, call, outbox, advance, queries } = setup({
+      mirror: () => null,
+      delivery: () => delivery,
+    })
+    try {
+      const address = 'owner-imap@example.test'
+      const { id: account } = upsertImapAccount(db, store, new Sealer(Buffer.alloc(32)), {
+        address,
+        credentials: draftCredentials(),
+      })
+      if (scenario !== 'without Archive')
+        store.putLabel(account, {
+          providerId: 'ARCHIVE',
+          name: 'Archive',
+          kind: 'system',
+          color: null,
+        })
+      const threadId = `${account}:thread`
+      store.putMessage(account, [address], fromGmail(gmail.add('incoming', { threadId: 'thread' })))
+      const created = await call('/drafts', 'POST', { mode: 'reply', threadId })
+      expect(created.status).toBe(201)
+      const draft = (await created.json()) as ComposeDraft
+      expect(
+        (
+          await call('/outbox', 'POST', {
+            id: 'reply',
+            draftId: draft.id,
+            revision: draft.revision,
+          })
+        ).status,
+      ).toBe(202)
+      if (scenario === 'cancelled')
+        expect((await call('/outbox/reply/cancel', 'POST')).ok).toBe(true)
+      if (scenario === 'queue error')
+        db.exec(`CREATE TRIGGER reject_archive BEFORE INSERT ON mutation_message
+          BEGIN SELECT RAISE(ABORT, 'Fixture queue error'); END`)
+      expect(queries.threadSummary(threadId)?.inInbox).toBe(true)
+      advance(10_000)
+      await outbox.runDue()
+      if (scenario === 'reconciled') {
+        expect(outbox.get('reply')?.status).toBe('dispatching')
+        advance(15_000)
+        await outbox.runDue()
+      }
+      expect(outbox.get('reply')?.status).toBe(scenario === 'cancelled' ? 'cancelled' : 'sent')
+      const queued = db.prepare("SELECT request FROM mutation WHERE id = 'reply:reply'").get()
+      if (scenario === 'accepted') {
+        expect(JSON.parse(String(queued?.request))).toEqual({
+          kind: 'archive',
+          threadId,
+          reviewedInboxMessageIds: [`${account}:incoming`],
+        })
+      } else {
+        expect(queued).toBeUndefined()
+      }
+      if (scenario === 'without Archive' || scenario === 'queue error') {
+        expect(queries.threadSummary(threadId)).toMatchObject({
+          inInbox: true,
+          ownerHandledMessageId: `${account}:incoming`,
+        })
+      }
+    } finally {
+      db.close()
+    }
+  },
+)
 
 function imapDraftSetup() {
   const address = 'owner-imap@example.com'

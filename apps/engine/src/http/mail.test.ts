@@ -64,13 +64,14 @@ function setup(
     ...options,
   })
   const drafts = new Drafts(db, store, (id) => sync.gmailApi(id))
+  const mutations = new Mutations(store, (id) => sync.gmailApi(id), silentLog)
   const outbox = new Outbox(
     db,
     (id) => {
       const api = sync.gmailApi(id)
       return api ? gmailDelivery(api) : null
     },
-    (message, id, receipt) => publishSent(store, drafts, message, id, receipt),
+    (message, id, receipt) => publishSent(store, drafts, mutations, message, id, receipt),
   )
   const app = createApp({
     db,
@@ -111,6 +112,7 @@ function setup(
     store,
     drafts,
     sealer,
+    mutations,
     sync,
     gmail,
     imap,
@@ -1158,7 +1160,7 @@ it('rotates both grants after a lost Engine reply and revokes the replacements o
 })
 
 it('revokes Composer Links on replacement, deletion and send completion', async () => {
-  const { db, drafts, store, draftId, token, session, start } = await setupHandoff()
+  const { db, drafts, store, mutations, draftId, token, session, start } = await setupHandoff()
   try {
     const row = db
       .prepare('SELECT expires_at, created_at FROM token WHERE id = ?')
@@ -1177,10 +1179,17 @@ it('revokes Composer Links on replacement, deletion and send completion', async 
     const revision = drafts.compose(send.draftId)?.revision
     if (revision === undefined) throw new Error('Draft missing')
     expect((await session(send.draftId, send.token)).status).toBe(204)
-    publishSent(store, drafts, drafts.freeze(send.draftId, revision), 'sent@example.test', {
-      providerId: 'sent',
-      providerThreadId: 't-synthetic',
-    })
+    publishSent(
+      store,
+      drafts,
+      mutations,
+      drafts.freeze(send.draftId, revision),
+      'sent@example.test',
+      {
+        providerId: 'sent',
+        providerThreadId: 't-synthetic',
+      },
+    )
     expect(drafts.get(send.draftId)).toBeNull()
     expect(authenticate(db, send.token)).toBeNull()
     expect((await session(send.draftId, send.token)).status).toBe(403)

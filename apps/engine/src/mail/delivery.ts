@@ -7,8 +7,10 @@ import { type ImapProvider, SmtpRejection } from '../providers/imap/provider.ts'
 import { ImapThreads } from '../providers/imap/threading.ts'
 import type { DraftMirror, Drafts } from './drafts.ts'
 import { buildMessage } from './mime.ts'
+import type { Mutations } from './mutations.ts'
 import type { Delivery, FrozenMessage, Receipt } from './outbox.ts'
 import { type IncomingMessage, type MailStore, messageId } from './store.ts'
+import { markConfirmedReply } from './triage/corrections.ts'
 
 function providerThread(message: FrozenMessage): string | undefined {
   return message.threadId?.slice(message.accountId.length + 1)
@@ -136,6 +138,7 @@ export function imapDraftMirror(
 export function publishSent(
   store: MailStore,
   drafts: Drafts,
+  mutations: Mutations,
   message: FrozenMessage,
   id: string,
   receipt: Receipt,
@@ -191,4 +194,8 @@ export function publishSent(
       )
   }
   drafts.finishSend(message, receipt.allRecipientsAccepted)
+  const reply = markConfirmedReply(store, message, id, receipt)
+  // An IMAP Sent copy alone cannot prove every SMTP recipient was accepted.
+  if (reply && (kind === 'gmail' || receipt.allRecipientsAccepted === true))
+    mutations.archiveConfirmedReply(reply.id, reply.threadId)
 }

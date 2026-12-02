@@ -319,4 +319,5 @@ export function markConfirmedReply(
   if (!inserted.changes) return
   markHandled(db, message.threadId, { message_id: row.input_id, action_id: id })
   store.recordChange('thread', message.threadId, 'upsert')
+  return { id, threadId: message.threadId }
 }
