@@ -297,6 +297,7 @@ export const MailReader = memo(function MailReader({
   scrollRef,
   expanded,
   onEditDraft,
+  onOpenEngineDraft,
   draftEditingDisabled,
 }: {
   engineUrl: string | null
@@ -310,6 +311,7 @@ export const MailReader = memo(function MailReader({
   scrollRef: React.RefObject<HTMLDivElement | null>
   expanded: boolean
   onEditDraft: (messageId: string, imapRevision?: string) => void
+  onOpenEngineDraft: (id: string) => void
   draftEditingDisabled: boolean
 }) {
   const query = selectedThreadQuery(
@@ -354,6 +356,7 @@ export const MailReader = memo(function MailReader({
         readerRef={readerRef}
         expanded={expanded}
         onEditDraft={onEditDraft}
+        onOpenEngineDraft={onOpenEngineDraft}
         draftEditingDisabled={draftEditingDisabled}
       />
     </>

@@ -157,6 +157,7 @@ export const Draft = z.object({
   body: z.string(),
   lastAuthor: z.string(),
   updatedAt: z.number(),
+  engineOnly: z.boolean().optional(),
 })
 export type Draft = z.infer<typeof Draft>
 

@@ -55,8 +55,8 @@ export function rendererAdapter(scenario = 'renderer-navigation') {
     activeHandoff: read(fixture.api.activeHandoff),
     triageCounts: read(fixture.api.triageCounts),
     organiseErrors: read(fixture.api.organiseErrors),
-    composeDraft: read((id: string, engineOrigin?: string) =>
-      fixture.api.composeDraft(id, engineOrigin),
+    composeDraft: read((id: string, engineOrigin?: string, recoverPending?: boolean) =>
+      fixture.api.composeDraft(id, engineOrigin, recoverPending),
     ),
     composeDraftByMessage: read(fixture.api.composeDraftByMessage),
     saveCompose: read(fixture.api.saveCompose),

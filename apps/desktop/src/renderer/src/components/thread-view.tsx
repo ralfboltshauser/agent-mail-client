@@ -21,6 +21,7 @@ interface Props {
   scrollRef?: React.RefObject<HTMLDivElement | null>
   expanded?: boolean
   onEditDraft?: (messageId: string, imapRevision?: string) => void
+  onOpenEngineDraft?: (id: string) => void
   draftEditingDisabled?: boolean
 }
 
@@ -84,6 +85,7 @@ export function ThreadView({
   scrollRef,
   expanded = false,
   onEditDraft,
+  onOpenEngineDraft,
   draftEditingDisabled,
 }: Props) {
   const bucketName = useBucketName(threadBucketKey(data?.thread))
@@ -155,6 +157,33 @@ export function ThreadView({
             onEditDraft={onEditDraft}
             draftEditingDisabled={draftEditingDisabled}
           />
+          {onOpenEngineDraft &&
+            data.drafts
+              .filter((draft) => draft.engineOnly)
+              .map((draft) => (
+                <div
+                  key={draft.id}
+                  className="flex items-center gap-3 rounded-lg border border-dashed px-4 py-3"
+                >
+                  <div className="min-w-0 flex-1">
+                    <span className="text-sm font-medium">{draft.subject || 'Draft reply'}</span>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {fullDate(draft.updatedAt)}
+                      {draft.body.trim() && ` · ${draft.body.trim()}`}
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-disabled={draftEditingDisabled || undefined}
+                    onClick={() => {
+                      if (!draftEditingDisabled) onOpenEngineDraft(draft.id)
+                    }}
+                  >
+                    Edit saved draft
+                  </Button>
+                </div>
+              ))}
         </div>
       </div>
     </div>

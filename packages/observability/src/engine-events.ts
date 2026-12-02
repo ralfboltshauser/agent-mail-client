@@ -111,6 +111,23 @@ export const engineEvents = {
   'draft.mirror.succeeded': { fields: { ...outcome, stage: ['push', 'remove'] } },
   'draft.mirror.failed': { fields: { ...failure, stage: ['push', 'remove'] } },
   'draft.mirror.paused': { fields: { stage: ['remove'] } },
+  'draft.imap.cleanup.refused': {
+    fields: {
+      outcome: [
+        'missing-source-hash',
+        'endpoint-changed',
+        'expunge-unsupported',
+        'uidvalidity-changed',
+        'flags-changed',
+        'source-unavailable',
+        'source-changed',
+        'store-refused',
+        'post-store-verification',
+        'expunge-refused',
+        'mutation-uncertain',
+      ],
+    },
+  },
   'avatar.cache.failed': { fields: { stage: ['open', 'write'], err: 'error' } },
   'avatar.lookup.finished': { fields: { outcome: ['hit', 'miss', 'failed'], err: 'error' } },
   'http.request': {

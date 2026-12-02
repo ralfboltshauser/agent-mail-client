@@ -32,11 +32,12 @@ export function createMailFixture(scenario: string) {
   const htmlReader = scenario === 'html-reader'
   const triageReader = scenario === 'triage-reader'
   const draftReader = scenario === 'draft-reader'
+  const savedReplyReader = scenario === 'saved-reply-reader'
   const now = Date.now()
   const activity = scenario === 'activity' ? createActivityFixture(now) : null
   const account: AccountSummary = {
     id: 'studio',
-    kind: 'gmail',
+    kind: savedReplyReader ? 'imap' : 'gmail',
     address: 'jules@example.test',
     displayName: 'Jules Rivera',
     status: 'ready',
@@ -120,7 +121,7 @@ export function createMailFixture(scenario: string) {
   let draft: ComposeDraft = {
     id: 'draft-1',
     accountId: account.id,
-    threadId: null,
+    threadId: savedReplyReader ? 'thread-1' : null,
     from: self.address,
     to: [threads[0]?.participants[0] ?? self],
     cc: [],
@@ -136,6 +137,7 @@ export function createMailFixture(scenario: string) {
     signature: '',
     mirrorError: false,
     mirrorConflict: false,
+    ...(savedReplyReader && { engineOnly: true }),
   }
   let outbox: OutboxItem[] = [
     {
@@ -388,7 +390,7 @@ export function createMailFixture(scenario: string) {
           thread.messageCount === 2
             ? [message(thread, true), message(thread, false)]
             : [message(thread, false)],
-        drafts: [],
+        drafts: !discarded && savedReplyReader && draft.threadId === id ? [draft] : [],
       }
     },
     summaries: async (ids) => threads.filter((thread) => ids.includes(thread.id)),

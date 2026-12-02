@@ -1216,6 +1216,29 @@ async function main() {
       }),
       'switching threads preserves the original editor and unsaved text',
     )
+    await win.loadURL(new URL('?fixture=saved-reply-reader', origin).href)
+    const savedReply = (open) => {
+      const button = [...document.querySelectorAll('button')].find(
+        (button) => button.textContent.trim() === 'Edit saved draft',
+      )
+      if (open && button) {
+        button.focus()
+        button.click()
+      }
+      return Boolean(button)
+    }
+    await waitFor(() => run(savedReply, false), 'saved IMAP reply after loading the thread')
+    assert.ok(await run(savedReply, true))
+    await waitFor(
+      () =>
+        run(
+          () =>
+            !!document.activeElement?.closest('[data-inline-composer]') &&
+            document.activeElement?.getAttribute('aria-label') === 'Message body',
+        ),
+      'saved IMAP reply reopened with focus in the editor',
+    )
+    console.log('Saved IMAP reply reopened from a fresh renderer with editor focus')
     await checkTriageReader(win, { origin, run, waitFor })
   } catch (error) {
     console.error(error)

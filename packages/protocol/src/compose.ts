@@ -22,6 +22,7 @@ export interface ComposeDraft extends VersionedDraft {
   mirrorError: boolean
   mirrorConflict: boolean
   originalDraftLeft?: boolean
+  replyMode?: 'reply' | 'reply-all'
 }
 
 export type DiscardDraftResult =
@@ -32,6 +33,7 @@ export interface ComposeStart {
   accountId?: string
   threadId?: string
   mode: 'new' | 'reply' | 'reply-all' | 'forward'
+  resume?: boolean
 }
 
 export interface ComposeFields {

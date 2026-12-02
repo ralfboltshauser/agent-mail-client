@@ -282,7 +282,7 @@ export interface AmcApi {
   contacts(text: string): Promise<Contact[]>
   startCompose(input: ComposeStart): Promise<ComposeDraft>
   composeDrafts(): Promise<VersionedDraft[]>
-  composeDraft(id: string, engineOrigin?: string): Promise<ComposeDraft>
+  composeDraft(id: string, engineOrigin?: string, recoverPending?: boolean): Promise<ComposeDraft>
   composeDraftByMessage(messageId: string, imapRevision?: string): Promise<ComposeDraft>
   discardDraft(id: string, revision: number): Promise<DiscardDraftResult>
   stageComposeBody(id: string, patch: ComposePatch): void
