@@ -1,15 +1,9 @@
-import { ChevronRight, ListFilter } from 'lucide-react'
+import { ArrowLeft, ChevronRight, ListFilter } from 'lucide-react'
+import { Dialog } from 'radix-ui'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog'
+import { Kbd } from '@/components/ui/kbd'
 import type { ReviewStore } from './store'
+import { SuggestionList } from './suggestion-list'
 import { useFilterSuggestions } from './use-filter-suggestions'
 
 export function FilterSuggestions({
@@ -35,8 +29,8 @@ export function FilterSuggestions({
   } = useFilterSuggestions(accountId, store)
   if (!open && (count === 0 || count === undefined)) return null
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
-      <DialogTrigger asChild>
+    <Dialog.Root open={open} onOpenChange={changeOpen}>
+      <Dialog.Trigger asChild>
         <Button
           data-filter-suggestions
           variant="ghost"
@@ -47,70 +41,62 @@ export function FilterSuggestions({
           <span className="ml-auto tabular-nums text-muted-foreground">{count}</span>
           <ChevronRight />
         </Button>
-      </DialogTrigger>
-      <DialogContent showCloseButton={!busy} className="max-h-[92vh] overflow-y-auto sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>Filter suggestions</DialogTitle>
-          <DialogDescription>
-            Your agent suggests moving these threads to Filtered. Uncheck any you want to keep in
-            Inbox. Senders won’t be blocked.
-          </DialogDescription>
-        </DialogHeader>
-        {!rows && !error && <output>Loading suggestions…</output>}
-        {rows?.length === 0 && <p>No filter suggestions right now.</p>}
-        {!!rows?.length && (
-          <div className="min-h-0 max-h-[55vh] overflow-y-auto divide-y border-y">
-            {rows.map(({ action: { id }, subject, sender, account, snippet, disabled }) => (
-              <label
-                key={id}
-                className="flex cursor-pointer items-start gap-3 px-2 py-3 hover:bg-muted/50 has-disabled:cursor-default"
-              >
-                <input
-                  type="checkbox"
-                  className="mt-1 size-4 shrink-0"
-                  checked={!disabled && !excluded.has(id)}
-                  disabled={disabled || busy || !!results.size}
-                  onChange={(event) => {
-                    const next = new Set(excluded)
-                    if (event.target.checked) next.delete(id)
-                    else next.add(id)
-                    setExcluded(next)
-                  }}
-                />
-                <span className="grid min-w-0 flex-1 gap-0.5 text-xs text-muted-foreground">
-                  <span className="truncate" title={sender}>
-                    {sender} → {account}
-                  </span>
-                  <span className="truncate text-sm font-medium text-foreground" title={subject}>
-                    {subject}
-                  </span>
-                  <span className="truncate">{snippet}</span>
-                </span>
-                {disabled ? 'Unavailable' : results.get(id)}
-              </label>
-            ))}
-          </div>
-        )}
-        {error && (
-          <p role="alert" className="text-sm">
-            {error}
-          </p>
-        )}
-        <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={() => changeOpen(false)}>
-            {results.size ? 'Done' : 'Cancel'}
-          </Button>
-          {error
-            ? !results.size && <Button onClick={() => void load()}>Retry</Button>
-            : !!rows?.length && (
-                <Button disabled={busy || !selected.length} onClick={() => void apply()}>
-                  {busy
-                    ? `Applying ${results.size}/${selected.length}…`
-                    : `${selected.length === rows.length ? 'Apply all' : 'Apply selected'} (${selected.length})`}
-                </Button>
-              )}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Content className="fixed inset-0 z-40 flex flex-col bg-background outline-none">
+          <div className="app-drag h-10 shrink-0" />
+          <main className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col px-5 sm:px-8">
+            <header className="flex shrink-0 items-center gap-4 border-b py-4">
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => changeOpen(false)}>
+                <ArrowLeft /> Inbox <Kbd>Esc</Kbd>
+              </Button>
+              <div className="min-w-0 flex-1 border-l pl-4">
+                <Dialog.Title className="text-lg font-semibold tracking-tight">
+                  Filter suggestions
+                </Dialog.Title>
+                <Dialog.Description className="text-sm text-muted-foreground">
+                  Checked threads move to Filtered. Uncheck any to keep in Inbox.
+                </Dialog.Description>
+              </div>
+              {error
+                ? !results.size && <Button onClick={() => void load()}>Retry</Button>
+                : !!rows?.length && (
+                    <Button
+                      disabled={busy || !selected.length}
+                      onClick={() => void apply()}
+                      className="tabular-nums"
+                    >
+                      {busy
+                        ? `Applying ${results.size}/${selected.length}…`
+                        : `${selected.length === rows.length ? 'Apply all' : 'Apply selected'} (${selected.length})`}
+                    </Button>
+                  )}
+              {!!error && !!results.size && <Button onClick={() => changeOpen(false)}>Done</Button>}
+            </header>
+            {error && (
+              <p role="alert" className="py-3 text-sm">
+                {error}
+              </p>
+            )}
+            {!rows && !error && <output className="py-4">Loading suggestions…</output>}
+            {rows?.length === 0 && <p className="py-4">No filter suggestions right now.</p>}
+            {!!rows?.length && (
+              <SuggestionList
+                rows={rows}
+                results={results}
+                locked={busy || !!results.size}
+                excluded={excluded}
+                onCheck={(id, checked) => {
+                  const next = new Set(excluded)
+                  if (checked) next.delete(id)
+                  else next.add(id)
+                  setExcluded(next)
+                }}
+              />
+            )}
+          </main>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }
