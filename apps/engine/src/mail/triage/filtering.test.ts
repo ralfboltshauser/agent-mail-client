@@ -1064,6 +1064,23 @@ it('keeps protected, doubtful, unrelated and older mail despite matching sender 
   }
 })
 
+it('cannot learn from completed work without a verified move', async () => {
+  vi.stubEnv('AMC_AUTO_FILTER', '1')
+  const f = fixture()
+  try {
+    f.review(f.put('seed'))
+    await settle(f.queue)
+    f.db.exec(
+      "UPDATE mutation SET write_journal='[]' WHERE id IN (SELECT mutation_id FROM screening_work)",
+    )
+    classify(f, f.put('new', outreach))
+    await settle(f.queue)
+    expect(await f.gmail.getMessageLabels('new')).toContain('INBOX')
+  } finally {
+    f.db.close()
+  }
+})
+
 it('rechecks the supporting decision before dispatch and never trains on automatic moves', async () => {
   vi.stubEnv('AMC_AUTO_FILTER', '1')
   const f = fixture()
@@ -1094,7 +1111,7 @@ it('requires a week of unanimous assessed evidence before filtering unfamiliar p
     const offer = (i: number) => {
       const thread = f.put(`pitch${i}`, {
         ...outreach,
-        from: `agency${i}@pitch${i}.test`,
+        from: `agency${i}@pitch${i === 31 ? 1 : i}.test`,
       })
       classify(f, thread)
       return thread

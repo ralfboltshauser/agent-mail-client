@@ -107,13 +107,24 @@ export function filterCandidate(
   if (message) return { version, pattern: message.pattern }
 }
 
+// Superseded work can finish successfully without changing the provider.
+const verifiedMove = `EXISTS (
+  SELECT 1 FROM mutation m JOIN filtered_destination dest ON dest.account_id=a.account_id,
+    json_each(m.write_journal) j, json_each(j.value, '$.applied') c,
+    json_each(c.value, '$.revisions') revision
+  WHERE m.id=w.mutation_id AND c.value ->> 'message_id'=w.message_id
+    AND revision.key=a.account_id || ':' || dest.provider_id AND revision.value IS NOT NULL
+    AND EXISTS (SELECT 1 FROM json_each(c.value, '$.after') flag
+      WHERE flag.key=revision.key AND flag.value=1)
+)`
+
 // Only the most recent explicit choice for this sender may authorize a repeat.
 // Undo, erasure, restore and failed provider moves cannot supply positive evidence.
 function exact(db: Db, account: string, gen: number, hash: string) {
   return db
     .prepare(`
     SELECT e.id, e.created_at, e.label_id, e.detail_json ->> 'learnSender' AS learn,
-      a.token_id, a.undo_requested_at, w.status
+      a.token_id, a.undo_requested_at, ${verifiedMove} AS verified, w.status
     FROM triage_event e JOIN owner_action a ON a.id=e.action_id
     LEFT JOIN screening_work w ON w.action_id=e.action_id AND w.message_id=e.message_id
     WHERE e.account_id=? AND e.account_generation=? AND e.kind='decision'
@@ -136,8 +147,8 @@ function learned(
 ) {
   const samples = db
     .prepare(`
-    SELECT p.arrival_key, p.created_at AS predicted, d.id, d.created_at, a.token_id,
-      a.undo_requested_at, w.status, d.label_id, d.detail_json ->> 'learnSender' AS learn,
+    SELECT json_array_length(p.detail_json, '$.exampleIds') AS examples, p.arrival_key, p.created_at AS predicted, d.id, d.created_at, a.token_id,
+      a.undo_requested_at, ${verifiedMove} AS verified, w.status, d.label_id, d.detail_json ->> 'learnSender' AS learn,
       p.features_json ->> 'senderHash' AS sender
     FROM triage_event p
     LEFT JOIN triage_event d ON d.seq=(SELECT max(x.seq) FROM triage_event x
@@ -149,7 +160,6 @@ function learned(
       AND p.detail_json ->> '$.auto.version'=? AND p.detail_json ->> '$.auto.pattern'=?
       AND p.model_id=? AND p.prompt_version=? AND p.adapter_version=? AND p.harness_id=?
       AND p.created_at>=? AND p.arrival_key!=?
-      AND json_array_length(p.detail_json, '$.exampleIds')=0
       AND NOT EXISTS(SELECT 1 FROM screening_work sw WHERE sw.prediction_id=p.id AND d.id IS NULL)
     ORDER BY p.seq DESC
   `)
@@ -165,14 +175,17 @@ function learned(
       Date.now() - 90 * day,
       arrival,
     )
+  // Retrieved examples can bias a prediction. Only independent approvals add
+  // support, but any contrary decision (including a restore) still vetoes it.
+  const independent = samples.filter((row) => row.examples === 0)
   if (
-    new Set(samples.map((row) => row.arrival_key)).size < 30 ||
-    new Set(samples.map((row) => row.sender)).size < 10 ||
+    new Set(independent.map((row) => row.arrival_key)).size < 30 ||
+    new Set(independent.map((row) => row.sender)).size < 10 ||
     samples.some((row) => !confirmed(row)) ||
-    Number(samples.at(-1)?.predicted) > Date.now() - 7 * day
+    Number(independent.at(-1)?.predicted) > Date.now() - 7 * day
   )
     return
-  return samples[0]
+  return independent[0]
 }
 
 function confirmed(row: Record<string, unknown>) {
@@ -180,6 +193,7 @@ function confirmed(row: Record<string, unknown>) {
     row.label_id === 'filter.filtered' &&
     row.learn === 1 &&
     row.undo_requested_at === null &&
+    row.verified === 1 &&
     row.status === 'applied'
   )
 }
