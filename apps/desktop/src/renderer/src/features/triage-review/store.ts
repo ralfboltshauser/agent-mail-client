@@ -497,7 +497,27 @@ export class ReviewStore {
     }
   }
 
-  async #submit(action: ReviewAction) {
+  async applySuggestion(action: ReviewAction) {
+    if (this.#working || this.#active || action.decision.kind !== 'filter') return
+    if (
+      this.#history.some(
+        (entry) =>
+          entry.threadId === action.threadId &&
+          (entry.status === 'unconfirmed' || entry.status === 'pending'),
+      )
+    )
+      return
+    this.#working = true
+    try {
+      await this.#ownerApi()
+      await this.#submit(action, true)
+      return this.#history.find((entry) => entry.id === action.id)?.status
+    } finally {
+      this.#working = false
+    }
+  }
+
+  async #submit(action: ReviewAction, bulk = false) {
     const decision = action.decision
     let publicAction = action
     if (decision.kind === 'filter' || decision.kind === 'sender') {
@@ -518,6 +538,7 @@ export class ReviewStore {
         error: result.error,
         ...('alreadyApplied' in result && result.alreadyApplied ? { alreadyApplied: true } : {}),
       })
+      if (bulk) return true
       this.#announce(updated, true)
       if (result.status === 'applied' || result.status === 'pending') {
         await this.#advance(
@@ -544,6 +565,15 @@ export class ReviewStore {
     if (this.#working || !latest) return
     action = latest
     if (action.status !== 'unconfirmed') {
+      if (
+        action.decision.kind === 'filter' &&
+        action.decision.input.source === 'thread-action' &&
+        this.#active
+      ) {
+        this.#startBatch([action.card])
+        await this.refresh()
+        return
+      }
       this.#returnTo(action)
       return
     }
