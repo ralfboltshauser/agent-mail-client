@@ -1489,5 +1489,11 @@ it('continues after an unconfirmed move and journals each Apply all decision onc
   expect(dialog.getByText('Queued')).toBeTruthy()
   await click(dialog.getByRole('button', { name: 'Done' }))
   await open()
-  expect(within(review()).getByText('Action history (2)')).toBeTruthy()
+  const history = within(review()).getByText('Action history (2)').closest('details')
+  if (!history) throw new Error('Expected action history')
+  await act(async () => {
+    history.open = true
+    fireEvent(history, new Event('toggle'))
+  })
+  expect(within(history).getByText(firstSubject)).toBeTruthy()
 })

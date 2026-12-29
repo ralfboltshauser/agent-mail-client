@@ -18,6 +18,7 @@ import { Mutations } from '../mutations.ts'
 import { MailQueries } from '../queries.ts'
 import { MailStore } from '../store.ts'
 import { editOwnerReason, messageFeatures } from './annotations.ts'
+import { correctBucket } from './corrections.ts'
 import { readEffective } from './examples.ts'
 import { filterActions, inboxFilterTarget, listFiltered, reviewFilter } from './filtering.ts'
 import { threadInput } from './input.ts'
@@ -922,3 +923,36 @@ it.each([false, true])(
     }
   },
 )
+
+it('rejects a filter suggestion handled elsewhere while a batch is applying', () => {
+  const { db, store, principal, put, lease } = fixture()
+  try {
+    const threadId = put('handled')
+    const agent = lease()
+    submitPrediction(store, agent, prediction(prepareContext(db, agent, 'a', [{ id: threadId }])))
+    const [card] = triageQueue(db, { threadId, limit: 1 }).cards
+    if (!card) throw new Error('Missing review card')
+    expect(card.predictionId).toBeTruthy()
+    correctBucket(store, principal, {
+      intent: 'review',
+      threadId,
+      expectedRevision: card.threadRevision,
+      clientActionId: randomUUID(),
+      bucket: 'Later',
+      reason: 'Keep for later',
+    })
+    expect(() =>
+      reviewFilter(store, principal, {
+        threadId,
+        predictionId: card.predictionId,
+        expectedRevision: card.threadRevision,
+        expectedInboxMessageIds: [card.messageId],
+        clientActionId: randomUUID(),
+        decision: 'filter.filtered',
+      }),
+    ).toThrow(/suggestion changed/)
+    expect(db.prepare('SELECT 1 FROM screening_work').get()).toBeUndefined()
+  } finally {
+    db.close()
+  }
+})

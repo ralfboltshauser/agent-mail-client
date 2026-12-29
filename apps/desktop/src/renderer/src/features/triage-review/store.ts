@@ -565,6 +565,15 @@ export class ReviewStore {
     if (this.#working || !latest) return
     action = latest
     if (action.status !== 'unconfirmed') {
+      if (
+        action.decision.kind === 'filter' &&
+        action.decision.input.source === 'thread-action' &&
+        this.#active
+      ) {
+        this.#startBatch([action.card])
+        await this.refresh()
+        return
+      }
       this.#returnTo(action)
       return
     }

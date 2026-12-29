@@ -129,6 +129,7 @@ export function reviewFilter(store: MailStore, principal: Principal, input: Filt
     if (
       input.predictionId &&
       (input.decision !== 'filter.filtered' ||
+        thread.handled_id === thread.input_id ||
         !db
           .prepare(`
       SELECT 1 FROM thread WHERE id = ? AND filter_suggestion_event_id = ?

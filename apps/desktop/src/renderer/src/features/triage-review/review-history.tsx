@@ -1,6 +1,8 @@
 import { FILTERED_LABEL, type Label, SCREENED_OUT_LABEL } from '@amc/protocol'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { getAmc } from '@/lib/amc'
+import { recordCaughtFailure } from '@/lib/failure'
 import { canUndo, statusLabel } from './journal'
 import type { ReviewAction } from './model'
 import { ReasonInput } from './reason-input'
@@ -20,9 +22,37 @@ export function ReviewHistory({
 }) {
   const history = useReviewValue(store, (view) => view.history)
   const visible = history.filter((action) => accountId === null || action.accountId === accountId)
+  const [expanded, setExpanded] = useState(false)
+  const [subjects, setSubjects] = useState(new Map<string, string>())
+  useEffect(() => {
+    if (!expanded) return
+    let active = true
+    const ids = [
+      ...new Set(
+        history
+          .filter(
+            (action) =>
+              action.decision.kind === 'filter' && (!accountId || action.accountId === accountId),
+          )
+          .map((action) => action.threadId),
+      ),
+    ]
+    const load = async () => {
+      const names = new Map<string, string>()
+      for (let i = 0; active && i < ids.length; i += 100) {
+        const summaries = await getAmc().summaries(ids.slice(i, i + 100))
+        for (const thread of summaries) names.set(thread.id, thread.subject || '(no subject)')
+      }
+      if (active) setSubjects(names)
+    }
+    void load().catch(recordCaughtFailure)
+    return () => {
+      active = false
+    }
+  }, [expanded, history, accountId])
   if (!visible.length) return null
   return (
-    <details className="mt-4 text-sm">
+    <details className="mt-4 text-sm" onToggle={(event) => setExpanded(event.currentTarget.open)}>
       <summary className="cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring">
         Action history ({visible.length})
       </summary>
@@ -33,6 +63,14 @@ export function ReviewHistory({
               <p>
                 {action.label} · {statusLabel(action.status)}
               </p>
+              {action.decision.kind === 'filter' && (
+                <p
+                  className="max-w-xs truncate text-xs text-muted-foreground"
+                  title={subjects.get(action.threadId)}
+                >
+                  {subjects.get(action.threadId)}
+                </p>
+              )}
               {action.error && <p className="text-destructive">{action.error}</p>}
               {action.undo && (
                 <p>

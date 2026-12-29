@@ -78,15 +78,14 @@ export function useFilterSuggestions(accountId: string | null, store: ReviewStor
     setBusy(true)
     const read = generation.current
     try {
-      const current = new Map(
-        (await suggestions(smart, accountId)).map((card) => [card.threadId, card]),
-      )
       const outcomes = new Map<string, string>()
       let queued = 0
       let applied = 0
       for (const row of selected) {
         if (read !== generation.current) return
-        const status = unchanged(row, current.get(row.card.threadId))
+        const page = await smart.triageQueue({ threadId: row.card.threadId, limit: 1 })
+        if (read !== generation.current) return
+        const status = unchanged(row, page.cards[0])
           ? await store.applySuggestion(row.action)
           : undefined
         outcomes.set(row.action.id, status ? statusLabel(status) : 'Skipped')

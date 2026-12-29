@@ -30,11 +30,11 @@ export async function prepareBatch(smart: SmartInboxApi, accountId: string | nul
       batch,
       index,
       id,
-      card: card.id,
+      card: { kind: 'thread', threadId: card.threadId },
       accountId: card.accountId,
       threadId: card.threadId,
       messageId: card.messageId,
-      label: `Filter out · Suggestion ${index + 1}`,
+      label: 'Filter out',
       status: 'unconfirmed',
       error: null,
       decision: {
@@ -75,7 +75,9 @@ export type Suggestion = Awaited<ReturnType<typeof prepareBatch>>[number]
 
 export function unchanged({ card }: Suggestion, current: Candidate | undefined) {
   return (
-    current?.accountId === card.accountId &&
+    current?.suggestFilter &&
+    current.threadId === card.threadId &&
+    current.accountId === card.accountId &&
     current.messageId === card.messageId &&
     current.threadRevision === card.threadRevision &&
     current.predictionId === card.predictionId
