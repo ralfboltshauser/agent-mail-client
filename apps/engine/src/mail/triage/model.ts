@@ -25,7 +25,7 @@ import {
 } from './annotations.ts'
 import { enqueueAutomatic, filterCandidate } from './automatic-filter.ts'
 import { retrieveExamples } from './examples.ts'
-import { suggestFilter } from './filtering.ts'
+import { prefersInbox, suggestFilter } from './filtering.ts'
 import { threadInput } from './input.ts'
 import { localProtection } from './protection.ts'
 
@@ -390,7 +390,10 @@ export function submitPrediction(
           target.threadId,
         )
       }
-      if (outputs.filter?.labelId === 'filter.filtered') {
+      if (
+        outputs.filter?.labelId === 'filter.filtered' &&
+        !prefersInbox(db, accountId, accountGeneration, target.features.senderHash)
+      ) {
         suggestFilter(store, target.threadId, target.messageId, filterOutcome.eventId)
         if (auto) enqueueAutomatic(store, target.messageId, filterOutcome.eventId)
       } else {

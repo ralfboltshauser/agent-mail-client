@@ -70,6 +70,12 @@ The HTML and plain-text readers show the destination immediately on pointer hove
 - The classifier submits independent Bucket and Filter predictions. The default is review only. The opt-in [automatic filtering policy](#automatic-filtering) can move an eligible arrival to Filtered.
 - The Decision log records owner judgments and predictions against the exact arrival and mailbox generation. Undo appends a retraction. The Engine keeps optional owner reasons in its private reason store. Shift+F and Shift+X open the reason input. An installation can disable capture with `AMC_PRIVATE_TRIAGE_REASONS=0` at Engine startup and `VITE_AMC_PRIVATE_TRIAGE_REASONS=0` at Desktop build time. See [Owner preferences](owner-preferences.md).
 
+### Keeping a filter suggestion
+
+Applying a review saves unchecked eligible rows as explicit Keep decisions. Closing without applying discards edits. Keep verifies the reviewed prediction, revision and Inbox membership, records only the predicted message, and clears the suggestion without a provider mutation. It leaves sender screening, read state and Bucket unchanged. The owner CLI exposes the same operation as `amc triage keep`. A Keep without a prediction ID remains the separate Restore operation for Filtered mail.
+
+Future predictions for that exact sender on the same Account and mailbox generation stay out of Filter suggestions until Undo or another explicit Filter out. In a mixed batch, Keep decisions are submitted last so they take precedence for future mail.
+
 ### Automatic filtering
 
 The Engine enables this policy only with `AMC_AUTO_FILTER=1`. The decision log is the source of truth. There is no rescan of old mail. The policy runs when live Desktop or CLI triage submits a fresh prediction, so pausing automatic triage stops background classification. A prediction alone cannot move mail.

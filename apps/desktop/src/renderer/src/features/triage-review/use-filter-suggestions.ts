@@ -71,9 +71,11 @@ export function useFilterSuggestions(accountId: string | null, store: ReviewStor
       if (read === generation.current) setError(reviewError(cause))
     }
   }
-  const selected = rows?.filter((row) => !row.disabled && !excluded.has(row.action.id)) ?? []
+  const eligible =
+    rows?.filter((row) => !row.disabled && (!row.keepOnly || excluded.has(row.action.id))) ?? []
+  const selected = eligible.filter((row) => !excluded.has(row.action.id))
   const apply = async () => {
-    if (!smart || submitting.current || !selected.length) return
+    if (!smart || submitting.current || !eligible.length) return
     submitting.current = true
     setBusy(true)
     const read = generation.current
@@ -81,30 +83,55 @@ export function useFilterSuggestions(accountId: string | null, store: ReviewStor
       const outcomes = new Map<string, string>()
       let queued = 0
       let applied = 0
-      for (const row of selected) {
+      let kept = 0
+      // If choices conflict for one address, let Keep win for future mail.
+      const decisions = [...selected, ...eligible.filter((row) => excluded.has(row.action.id))]
+      for (const row of decisions) {
+        const keep = excluded.has(row.action.id)
+        const { action } = row
+        if (action.decision.kind !== 'filter') continue
+        const decision: typeof action = keep
+          ? {
+              ...action,
+              label: 'Keep in Inbox',
+              decision: {
+                kind: 'filter',
+                input: { ...action.decision.input, decision: 'filter.keep' },
+              },
+            }
+          : action
         if (read !== generation.current) return
-        const page = await smart.triageQueue({ threadId: row.card.threadId, limit: 1 })
+        const page = await smart
+          .triageQueue({ threadId: row.card.threadId, limit: 1 })
+          .catch((cause) => {
+            recordCaughtFailure(cause)
+            return undefined
+          })
         if (read !== generation.current) return
-        const status = unchanged(row, page.cards[0])
-          ? await store.applySuggestion(row.action)
-          : undefined
+        const status =
+          (!keep || !!row.card.predictionId) && unchanged(row, page?.cards[0])
+            ? await store.applySuggestion(decision)
+            : undefined
         outcomes.set(row.action.id, status ? statusLabel(status) : 'Skipped')
         if (status === 'pending') queued++
-        if (status === 'applied') applied++
+        if (status === 'applied') {
+          if (keep) kept++
+          else applied++
+        }
         setResults(new Map(outcomes))
       }
       if (read !== generation.current) return
-      if (queued + applied === selected.length) {
+      if (queued + applied + kept === eligible.length) {
         setOpen(false)
         toast(
-          [applied && `${applied} filtered`, queued && `${queued} queued`]
+          [kept && `${kept} kept`, applied && `${applied} filtered`, queued && `${queued} queued`]
             .filter(Boolean)
             .join(' · '),
-          { description: 'Undo individual moves in Triage action history.' },
+          { description: 'Undo individual decisions in Triage action history.' },
         )
       } else
         setError(
-          'Some threads changed or could not be filtered. Check Triage action history before retrying.',
+          'Some threads changed or could not be saved. Check Triage action history before retrying.',
         )
     } catch (cause) {
       setError(reviewError(cause))
@@ -133,5 +160,6 @@ export function useFilterSuggestions(accountId: string | null, store: ReviewStor
     load,
     apply,
     selected,
+    total: eligible.length,
   }
 }

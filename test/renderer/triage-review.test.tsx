@@ -1421,7 +1421,10 @@ it('opens private history only on request, handles a failed read, and forgets af
 
 it('reviews agent suggestions together and filters only checked threads', async () => {
   const { adapter, smart, first, low, setCards } = await fixture()
-  setCards({ ...first, suggestFilter: true, predictionId: 'pitch' }, low)
+  setCards(
+    { ...first, suggestFilter: true, predictionId: 'pitch' },
+    { ...low, predictionId: 'digest' },
+  )
   await mount(adapter)
   await tick(600)
   await click(screen.getByRole('button', { name: /Review filter suggestions.*2/ }))
@@ -1435,8 +1438,16 @@ it('reviews agent suggestions together and filters only checked threads', async 
   expect(checks).toHaveLength(2)
   expect(dialog.getByRole('button', { name: 'Apply all (2)' })).toBeTruthy()
   await click(checks[1])
-  await click(dialog.getByRole('button', { name: 'Apply selected (1)' }))
-  expect(smart.reviewFilter).toHaveBeenCalledExactlyOnceWith(
+  await click(dialog.getByRole('button', { name: 'Filter 1 · Keep 1' }))
+  expect(smart.reviewFilter).toHaveBeenCalledTimes(2)
+  expect(smart.reviewFilter).toHaveBeenCalledWith(
+    expect.objectContaining({
+      threadId: low.threadId,
+      decision: 'filter.keep',
+      predictionId: 'digest',
+    }),
+  )
+  expect(smart.reviewFilter).toHaveBeenCalledWith(
     expect.objectContaining({
       threadId: first.threadId,
       predictionId: 'pitch',
@@ -1501,4 +1512,41 @@ it('continues after an unconfirmed move and journals each Apply all decision onc
     fireEvent(history, new Event('toggle'))
   })
   expect(within(history).getByText(firstSubject)).toBeTruthy()
+})
+
+it('records Keep when everything is unchecked', async () => {
+  const { adapter, smart, low, setCards } = await fixture()
+  setCards({ ...low, predictionId: 'digest' })
+  await mount(adapter)
+  await tick(600)
+  await click(screen.getByRole('button', { name: /Review filter suggestions.*1/ }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Filter suggestions' }))
+  await click(dialog.getByRole('checkbox'))
+  await click(dialog.getByRole('button', { name: 'Keep all (1)' }))
+  expect(smart.reviewFilter).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      threadId: low.threadId,
+      decision: 'filter.keep',
+      predictionId: 'digest',
+    }),
+  )
+})
+
+it('offers explicit Keep without enabling moves on unsupported IMAP accounts', async () => {
+  const { adapter, smart, low, setCards } = await fixture()
+  adapter.api.accounts.mockResolvedValue(
+    (await adapter.api.accounts()).map((a) => ({ ...a, imapMoves: false })),
+  )
+  setCards({ ...low, predictionId: 'digest' })
+  await mount(adapter)
+  await tick(600)
+  await click(screen.getByRole('button', { name: /Review filter suggestions.*1/ }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Filter suggestions' }))
+  const check = dialog.getByRole<HTMLInputElement>('checkbox', { name: 'Keep in Inbox' })
+  expect(check.checked).toBe(false)
+  await click(check)
+  await click(dialog.getByRole('button', { name: 'Keep all (1)' }))
+  expect(smart.reviewFilter).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ decision: 'filter.keep' }),
+  )
 })
