@@ -28,6 +28,41 @@ export async function checkTriageReader(win, { origin, run, waitFor }) {
   win.setContentSize(2120, 1050)
   await win.loadURL(new URL('?fixture=triage-reader', origin).href)
   await waitFor(() => run(() => !!document.querySelector('[aria-label="Threads"]')), 'Inbox')
+  await waitFor(
+    () => run(() => !!document.querySelector('[data-filter-suggestions]')),
+    'filter suggestions',
+  )
+  await run(() => document.querySelector('[data-filter-suggestions]').click())
+  await waitFor(
+    () => run(() => !!document.querySelector('[role="dialog"] label [data-avatar-shape]')),
+    'suggestion avatar',
+  )
+  assert.ok(
+    await run(() => {
+      const review = document.querySelector('[role="dialog"]')
+      const rect = review.getBoundingClientRect()
+      const subject = review.querySelector('label [title="Samples from the paper mill"]')
+      const sender = subject.nextElementSibling
+      const subjectRect = subject.getBoundingClientRect()
+      const senderRect = sender.getBoundingClientRect()
+      return (
+        rect.top === 0 &&
+        rect.left === 0 &&
+        rect.width === innerWidth &&
+        rect.height === innerHeight &&
+        sender.textContent === 'sana.reed@example.test' &&
+        senderRect.top >= subjectRect.bottom &&
+        senderRect.left === subjectRect.left
+      )
+    }),
+    'filter review fills the window and shows subject and From address',
+  )
+  await capture('filter-suggestions')
+  await press('Escape', 'Escape', 27)
+  await waitFor(
+    () => run(() => document.activeElement.matches('[data-filter-suggestions]')),
+    'return to filter suggestions button',
+  )
   await run(() => document.querySelector('[aria-label="Threads"]').focus())
   await press('t', 'KeyT', 84)
   const frameReady = () =>

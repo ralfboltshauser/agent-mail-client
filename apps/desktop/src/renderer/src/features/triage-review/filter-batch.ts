@@ -53,10 +53,9 @@ export async function prepareBatch(smart: SmartInboxApi, accountId: string | nul
     return {
       action,
       card,
-      account: account.address,
+      name: message.from?.name,
       sender: message.from?.address ?? 'Unknown sender',
-      subject: detail.thread.subject || '(no subject)',
-      snippet: detail.thread.snippet,
+      subject: message.subject || detail.thread.subject || '(no subject)',
       disabled: account.imapMoves === false || !expectedInboxMessageIds.includes(card.messageId),
     }
   }
