@@ -229,6 +229,7 @@ export function annotate(
     primaryReasonId?: string
     predictionId?: string
     restore?: boolean
+    learnSender?: boolean
   },
 ) {
   checkOwnerReason(input.reason)
@@ -259,7 +260,7 @@ export function annotate(
     label: input.label,
     actionId: input.actionId,
     predictionId: prediction?.id ? String(prediction.id) : undefined,
-    detail: { primaryReasonId: input.primaryReasonId },
+    detail: { primaryReasonId: input.primaryReasonId, learnSender: input.learnSender },
     dedupe: JSON.stringify(['decision', input.actionId, item.axis, item.subjectKey]),
   })
   saveReason(db, id, input.reason)

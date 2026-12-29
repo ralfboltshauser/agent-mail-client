@@ -133,7 +133,8 @@ export function ReviewCard({
                 </p>
               )}
               <p className="text-xs text-muted-foreground">
-                Filter out moves this thread’s incoming Inbox mail to Filtered.
+                Filter out moves incoming mail to Filtered. AMC can learn to filter routine repeats
+                from this sender.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">

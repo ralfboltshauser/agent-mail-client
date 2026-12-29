@@ -161,6 +161,11 @@ export function registerSmartInboxCommands(
   for (const command of ['filter', 'restore'] as const) {
     triage
       .command(command)
+      .description(
+        command === 'filter'
+          ? 'Move to Filtered and teach enabled automatic filtering'
+          : 'Restore to Inbox and stop automatic filtering for this sender',
+      )
       .argument('<thread-id>')
       .option('--revision <n>', 'expected Thread revision from triage queue or filtered list')
       .option('--action-id <id>', 'reuse this action UUID on retry')

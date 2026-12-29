@@ -6,6 +6,7 @@ import type { OwnerActionHandler } from '../../http/senders.ts'
 import { assertOwner, liveOwner, SenderError, workActionStatus } from '../senders/actions.ts'
 import { labelId, type MailStore } from '../store.ts'
 import { annotate, annotateUndo, arrivalKey, generation, ownerReasonRetry } from './annotations.ts'
+import { automaticAllowed } from './automatic-filter.ts'
 import { markHandled, threadInput } from './input.ts'
 
 const OWNER = 'filter:review'
@@ -203,6 +204,10 @@ export function reviewFilter(store: MailStore, principal: Principal, input: Filt
             : (input.source ?? 'thread-action').replace('-', '_'),
         restore: input.decision === 'filter.keep',
         predictionId: input.predictionId,
+        learnSender:
+          process.env.AMC_AUTO_FILTER === '1' &&
+          input.decision === 'filter.filtered' &&
+          thread.input_id === message.id,
         primaryReasonId,
         reason: primaryReasonId ? undefined : reason,
       })
@@ -263,8 +268,8 @@ export function suggestFilter(store: MailStore, threadId: string, mid: string, e
 export function filterWorkAllowed(store: MailStore, id: string, mid: string) {
   const { db } = store
   const action = filterAction(db, id)
+  if (!action) return automaticAllowed(store, id, mid)
   if (
-    !action ||
     action.undo_requested_at !== null ||
     db
       .prepare(`
@@ -345,15 +350,15 @@ export function listFiltered(
       placements: matchingMessages(db, thread.id, destination).map(({ id: messageId }) => {
         const receipt = db
           .prepare(`
-        SELECT e.action_id AS actionId, e.source, w.status
+        SELECT w.action_id AS actionId, e.source, e.kind, w.status
         FROM triage_event e
-        JOIN screening_work w ON w.action_id = e.action_id AND w.message_id = e.message_id
+        JOIN screening_work w ON (w.action_id = e.action_id OR w.prediction_id=e.id) AND w.message_id = e.message_id
         JOIN mutation m ON m.id = w.mutation_id
         JOIN message mail ON mail.id = w.message_id
         JOIN account a ON a.id = e.account_id
         WHERE e.account_id = ? AND e.message_id = ? AND e.arrival_key = ?
           AND e.account_generation = a.mailbox_generation
-          AND e.kind = 'decision' AND e.label_id = 'filter.filtered'
+          AND e.kind IN ('decision','prediction') AND e.label_id = 'filter.filtered'
           AND EXISTS (
             SELECT 1 FROM json_each(m.write_journal) j, json_each(j.value, '$.applied') change,
               json_each(change.value, '$.revisions') revision
@@ -377,7 +382,7 @@ export function listFiltered(
         return receipt
           ? {
               messageId,
-              origin: 'owner' as const,
+              origin: receipt.kind === 'prediction' ? ('automatic' as const) : ('owner' as const),
               actionId: String(receipt.actionId),
               source: String(receipt.source),
               status: String(receipt.status),

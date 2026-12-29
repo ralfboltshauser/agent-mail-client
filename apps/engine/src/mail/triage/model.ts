@@ -6,7 +6,6 @@ import {
   bucketLabels,
   CustomBucketId,
   type SubmitTriagePrediction,
-  TRIAGE_RECENT_WINDOW_MS,
   type TriageBucketResult,
   type TriageInputReference,
 } from '@amc/protocol'
@@ -15,7 +14,6 @@ import { agentGrantActive, type Principal, withinAccount } from '../../auth/toke
 import { type Db, transaction } from '../../db/database.ts'
 import { setBucketAsAgent } from '../agent-actions.ts'
 import { readCatalog } from '../bucket-catalog.ts'
-import { isOwnerAddress } from '../senders/index.ts'
 import type { MailStore } from '../store.ts'
 import {
   appendEvent,
@@ -25,9 +23,11 @@ import {
   privateDigest,
   subject,
 } from './annotations.ts'
+import { enqueueAutomatic, filterCandidate } from './automatic-filter.ts'
 import { retrieveExamples } from './examples.ts'
 import { suggestFilter } from './filtering.ts'
 import { threadInput } from './input.ts'
+import { localProtection } from './protection.ts'
 
 export function hasTriageLease(db: Db, agent: Principal, scope: 'read' | 'organize') {
   const now = Date.now()
@@ -240,46 +240,6 @@ function contextFromReceipt(db: Db, receipt: string): ContextReceipt | undefined
   return JSON.parse(Buffer.from(payload, 'base64url').toString())
 }
 
-const protectedContent =
-  /\b(?:security|account|password|passcode|login|log[ -]?in|sign[ -]?in|verification|verify|otp|2fa|mfa|fraud|suspicious|urgent|immediately|breach|compromised|unauthori[sz]ed|recovery|authentication|billing|bill|payment|invoice|due today|deadline|overdue)\b/i
-
-function localProtection(store: MailStore, mid: string) {
-  const row = store.db
-    .prepare(`
-    SELECT m.subject, m.snippet, m.delivered_at, a.kind, a.cursor ->> 'imapMoves' AS imap_moves,
-      m.account_id || ':IMPORTANT' IN (SELECT value FROM json_each(m.provider_label_ids)) AS important,
-      r.decision, i.address, s.ready,
-      (SELECT count(*) FROM message sibling
-        WHERE sibling.thread_id = m.thread_id
-          AND m.account_id || ':INBOX' IN (SELECT value FROM json_each(sibling.label_ids))
-          AND NOT EXISTS (SELECT 1 FROM json_each(sibling.label_ids)
-            WHERE value IN (m.account_id || ':SENT', m.account_id || ':DRAFT',
-              m.account_id || ':SPAM', m.account_id || ':TRASH'))) AS inbox_messages
-    FROM message m JOIN account a ON a.id = m.account_id
-    LEFT JOIN sender_index i ON i.message_id = m.id
-    LEFT JOIN sender_scan s ON s.account_id = m.account_id
-    LEFT JOIN sender_rule r ON r.account_id = i.account_id AND r.address = i.address
-    WHERE m.id = ?
-  `)
-    .get(mid)
-  if (!row) return ['unavailable']
-  const age = Date.now() - Number(row.delivered_at)
-  const signals = [
-    row.decision === 'accept' ? 'sender_accept' : null,
-    row.decision === 'block' ? 'sender_block' : null,
-    row.important ? 'provider_important' : null,
-    row.address && isOwnerAddress(store, String(row.address)) ? 'owner_sender' : null,
-    protectedContent.test(`${row.address} ${row.subject} ${row.snippet}`)
-      ? 'protected_content'
-      : null,
-    !row.address || !row.ready || !row.delivered_at ? 'incomplete' : null,
-    row.delivered_at && (age < 0 || age > TRIAGE_RECENT_WINDOW_MS) ? 'outside_recent_window' : null,
-    row.inbox_messages !== 1 ? 'mixed_thread' : null,
-    row.kind === 'imap' && row.imap_moves !== 1 ? 'safe_move_unavailable' : null,
-  ].filter((signal) => signal !== null)
-  return signals.length ? signals : ['routine']
-}
-
 export function submitPrediction(
   store: MailStore,
   agent: Principal,
@@ -363,6 +323,10 @@ export function submitPrediction(
         },
         true,
       ).updated
+    const auto =
+      !stale && local[0] === 'routine'
+        ? filterCandidate(store, target.messageId, request)
+        : undefined
     const record = (axis: (typeof axes)[number]) => {
       const output = outputs[axis]
       const projection =
@@ -402,7 +366,7 @@ export function submitPrediction(
             projection,
             matchedRule: 'no_match',
             exampleIds: target.exampleIds,
-            ...(axis === 'filter' ? { execution: 'suggestion_only' } : {}),
+            ...(axis === 'filter' ? { execution: auto ? 'guarded' : 'suggestion_only', auto } : {}),
             ...(axis === 'bucket' && classificationRevision !== undefined
               ? { classificationRevision }
               : {}),
@@ -428,6 +392,7 @@ export function submitPrediction(
       }
       if (outputs.filter?.labelId === 'filter.filtered') {
         suggestFilter(store, target.threadId, target.messageId, filterOutcome.eventId)
+        if (auto) enqueueAutomatic(store, target.messageId, filterOutcome.eventId)
       } else {
         const cleared = db
           .prepare(`
