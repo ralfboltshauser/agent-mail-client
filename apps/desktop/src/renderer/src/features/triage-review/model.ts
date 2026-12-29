@@ -87,7 +87,10 @@ export function reviewError(cause: unknown) {
   return details
 }
 
-export function inboxMessageIds(card: Preview, kind: 'filter' | 'organise') {
+export function inboxMessageIds(
+  card: Pick<Preview, 'accountId' | 'detail'>,
+  kind: 'filter' | 'organise',
+) {
   const label = (name: string) => `${card.accountId}:${name}`
   const excluded = (kind === 'filter' ? ['SENT', 'DRAFT', 'SPAM', 'TRASH'] : ['DRAFT']).map(label)
   return card.detail.messages

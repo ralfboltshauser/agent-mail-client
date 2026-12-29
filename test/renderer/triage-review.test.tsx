@@ -1418,3 +1418,76 @@ it('opens private history only on request, handles a failed read, and forgets af
   expect(settings.getByText('Forget done. Physical purge completed.')).toBeTruthy()
   expect(JSON.stringify(localStorage)).not.toContain(event.reason)
 })
+
+it('reviews agent suggestions together and filters only checked threads', async () => {
+  const { adapter, smart, first, low, setCards } = await fixture()
+  setCards({ ...first, suggestFilter: true, predictionId: 'pitch' }, low)
+  await mount(adapter)
+  await tick(600)
+  await click(screen.getByRole('button', { name: /Review filter suggestions.*2/ }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Filter suggestions' }))
+  const checks = dialog.getAllByRole('checkbox')
+  expect(checks).toHaveLength(2)
+  expect(dialog.getByRole('button', { name: 'Apply all (2)' })).toBeTruthy()
+  await click(checks[1])
+  await click(dialog.getByRole('button', { name: 'Apply selected (1)' }))
+  expect(smart.reviewFilter).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      threadId: first.threadId,
+      predictionId: 'pitch',
+      expectedRevision: 42,
+      expectedInboxMessageIds: [first.messageId],
+      decision: 'filter.filtered',
+    }),
+  )
+  expect(smart.decideSender).not.toHaveBeenCalled()
+})
+
+it('skips changed predictions and never adds late suggestions to Apply all', async () => {
+  const { adapter, smart, first, low, representative, setCards } = await fixture()
+  const pitch = { ...first, suggestFilter: true as const, predictionId: 'pitch' }
+  setCards(pitch, low)
+  await mount(adapter)
+  await tick(600)
+  await click(screen.getByRole('button', { name: /Review filter suggestions.*2/ }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Filter suggestions' }))
+  setCards({ ...pitch, predictionId: 'changed' }, low, {
+    ...representative,
+    id: { kind: 'thread', threadId: representative.threadId },
+    suggestFilter: true,
+  })
+  await click(dialog.getByRole('button', { name: 'Apply all (2)' }))
+  expect(smart.reviewFilter).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ threadId: low.threadId }),
+  )
+  expect(dialog.getByText('Skipped')).toBeTruthy()
+  expect(dialog.getByText('Applied')).toBeTruthy()
+  expect(dialog.queryByRole('button', { name: /Apply all/ })).toBeNull()
+})
+
+it('continues after an unconfirmed move and journals each Apply all decision once', async () => {
+  const { adapter, smart, first, low, setCards, result } = await fixture()
+  setCards({ ...first, suggestFilter: true }, low)
+  await mount(adapter)
+  await tick(600)
+  await click(screen.getByRole('button', { name: /Review filter suggestions.*2/ }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Filter suggestions' }))
+  const slow = deferred<void>()
+  smart.reviewFilter
+    .mockImplementationOnce(async () => {
+      await slow.promise
+      throw new Error('Lost acknowledgement')
+    })
+    .mockImplementationOnce(async (input) => result(input.clientActionId, 'pending'))
+  const apply = dialog.getByRole('button', { name: 'Apply all (2)' })
+  await click(apply)
+  await click(apply)
+  expect(smart.reviewFilter).toHaveBeenCalledTimes(1)
+  await act(async () => slow.resolve())
+  expect(smart.reviewFilter).toHaveBeenCalledTimes(2)
+  expect(dialog.getByText('Unconfirmed')).toBeTruthy()
+  expect(dialog.getByText('Queued')).toBeTruthy()
+  await click(dialog.getByRole('button', { name: 'Done' }))
+  await open()
+  expect(within(review()).getByText('Action history (2)')).toBeTruthy()
+})

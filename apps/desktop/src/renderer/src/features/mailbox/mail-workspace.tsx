@@ -423,6 +423,7 @@ export function MailWorkspace({
           />
         ) : (
           <MailPanes
+            reviewStore={review.store}
             view={view}
             title={title}
             accountId={accountId}

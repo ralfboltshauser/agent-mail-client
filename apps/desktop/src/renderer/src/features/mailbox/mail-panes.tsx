@@ -14,6 +14,8 @@ import type { View } from '../../../../shared/api'
 import { SearchInput } from '../search/search-input'
 import type { useMailSearch } from '../search/use-mail-search'
 import { ReaderPresentation } from '../thread-reader/reader-presentation'
+import { FilterSuggestions } from '../triage-review/filter-suggestions'
+import type { ReviewStore } from '../triage-review/store'
 import {
   accountsQuery,
   countsQuery,
@@ -28,6 +30,7 @@ import type { useMailboxRows } from './use-mailbox-rows'
 import { NO_THREAD_IDS } from './use-mailbox-rows'
 
 export function MailPanes({
+  reviewStore,
   title,
   view,
   accountId,
@@ -51,6 +54,7 @@ export function MailPanes({
   getFilterActions,
   reader,
 }: {
+  reviewStore: ReviewStore
   title: string
   view: View
   accountId: string | null
@@ -141,6 +145,16 @@ export function MailPanes({
                 </RefreshError>
               )
             : ready && <ThreadQueryError query={query} />}
+          {inbox &&
+            !inbox.senderId &&
+            getAmc().smartInbox?.reviewFilter &&
+            getAmc().smartInbox?.review && (
+              <FilterSuggestions
+                key={JSON.stringify(accountId)}
+                accountId={accountId}
+                store={reviewStore}
+              />
+            )}
           {inbox?.senderId != null && (
             <div className="flex items-center gap-2 border-b px-3 py-1">
               <Button variant="outline" size="sm" onClick={() => inbox.openSender(null)}>
