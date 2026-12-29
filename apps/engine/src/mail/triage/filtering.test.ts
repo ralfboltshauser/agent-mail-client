@@ -1146,6 +1146,10 @@ it('requires a week of unanimous assessed evidence before filtering unfamiliar p
 it('keeps a rejected suggestion in Inbox and learns without provider work', async () => {
   const f = fixture()
   try {
+    const delayed = f.put('delayed', outreach)
+    classify(f, delayed)
+    const old = triageQueue(f.db, { threadId: delayed, limit: 1 }).cards[0]
+    if (!old) throw new Error('Missing earlier suggestion')
     const threadId = f.put('digest', outreach)
     classify(f, threadId)
     const card = triageQueue(f.db, { threadId, limit: 1 }).cards[0]
@@ -1179,6 +1183,15 @@ it('keeps a rejected suggestion in Inbox and learns without provider work', asyn
     const suggested = (id: string) =>
       triageQueue(f.db, { threadId: id, limit: 1 }).cards.some((c) => c.suggestFilter)
     expect(suggested(threadId)).toBe(false)
+    reviewFilter(f.store, f.principal, {
+      threadId: delayed,
+      decision: 'filter.filtered',
+      expectedRevision: old.threadRevision,
+      predictionId: old.predictionId,
+      clientActionId: randomUUID(),
+    })
+    await settle(f.queue)
+    expect(await f.gmail.getMessageLabels('delayed')).not.toContain('INBOX')
     const next = f.put('nextdigest', outreach)
     classify(f, next)
     expect(suggested(next)).toBe(false)

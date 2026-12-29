@@ -5,7 +5,14 @@ import { type Db, transaction } from '../../db/database.ts'
 import type { OwnerActionHandler } from '../../http/senders.ts'
 import { assertOwner, liveOwner, SenderError, workActionStatus } from '../senders/actions.ts'
 import { labelId, type MailStore } from '../store.ts'
-import { annotate, annotateUndo, arrivalKey, generation, ownerReasonRetry } from './annotations.ts'
+import {
+  annotate,
+  annotateUndo,
+  arrivalKey,
+  generation,
+  messageFeatures,
+  ownerReasonRetry,
+} from './annotations.ts'
 import { automaticAllowed } from './automatic-filter.ts'
 import { markHandled, threadInput } from './input.ts'
 
@@ -194,6 +201,20 @@ export function reviewFilter(store: MailStore, principal: Principal, input: Filt
       keep ? [] : messages.map(({ id }) => id),
     )
     ownerReasonRetry(db, id, reason)
+    // A late retry of an older recommendation can still move that exact mail.
+    // It must not reverse a Keep recorded while the request was outstanding.
+    const gen = generation(db, thread.account_id)
+    const preserveKeep = !!(
+      input.predictionId &&
+      !keep &&
+      thread.input_id &&
+      prefersInbox(
+        db,
+        thread.account_id,
+        gen,
+        messageFeatures(db, thread.account_id, gen, thread.input_id).senderHash,
+      )
+    )
     let primaryReasonId: string | undefined
     for (const message of messages) {
       const eventId = annotate(db, {
@@ -206,9 +227,10 @@ export function reviewFilter(store: MailStore, principal: Principal, input: Filt
         label: input.decision,
         source: restore ? 'restore_filtered' : (input.source ?? 'thread-action').replace('-', '_'),
         restore,
-        reviewedSender: thread.input_id === message.id,
+        reviewedSender: !preserveKeep && thread.input_id === message.id,
         predictionId: input.predictionId,
         learnSender:
+          !preserveKeep &&
           process.env.AMC_AUTO_FILTER === '1' &&
           input.decision === 'filter.filtered' &&
           thread.input_id === message.id,

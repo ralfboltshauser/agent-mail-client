@@ -56,7 +56,8 @@ export async function prepareBatch(smart: SmartInboxApi, accountId: string | nul
       name: message.from?.name,
       sender: message.from?.address ?? 'Unknown sender',
       subject: message.subject || detail.thread.subject || '(no subject)',
-      disabled: account.imapMoves === false || !expectedInboxMessageIds.includes(card.messageId),
+      keepOnly: account.imapMoves === false,
+      disabled: !expectedInboxMessageIds.includes(card.messageId),
     }
   }
   const rows = []

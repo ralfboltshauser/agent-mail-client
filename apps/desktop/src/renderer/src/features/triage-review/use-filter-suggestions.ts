@@ -71,7 +71,8 @@ export function useFilterSuggestions(accountId: string | null, store: ReviewStor
       if (read === generation.current) setError(reviewError(cause))
     }
   }
-  const eligible = rows?.filter((row) => !row.disabled) ?? []
+  const eligible =
+    rows?.filter((row) => !row.disabled && (!row.keepOnly || excluded.has(row.action.id))) ?? []
   const selected = eligible.filter((row) => !excluded.has(row.action.id))
   const apply = async () => {
     if (!smart || submitting.current || !eligible.length) return

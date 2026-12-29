@@ -1531,3 +1531,22 @@ it('records Keep when everything is unchecked', async () => {
     }),
   )
 })
+
+it('offers explicit Keep without enabling moves on unsupported IMAP accounts', async () => {
+  const { adapter, smart, low, setCards } = await fixture()
+  adapter.api.accounts.mockResolvedValue(
+    (await adapter.api.accounts()).map((a) => ({ ...a, imapMoves: false })),
+  )
+  setCards({ ...low, predictionId: 'digest' })
+  await mount(adapter)
+  await tick(600)
+  await click(screen.getByRole('button', { name: /Review filter suggestions.*1/ }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Filter suggestions' }))
+  const check = dialog.getByRole<HTMLInputElement>('checkbox', { name: 'Keep in Inbox' })
+  expect(check.checked).toBe(false)
+  await click(check)
+  await click(dialog.getByRole('button', { name: 'Keep all (1)' }))
+  expect(smart.reviewFilter).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ decision: 'filter.keep' }),
+  )
+})
