@@ -1142,3 +1142,54 @@ it('requires a week of unanimous assessed evidence before filtering unfamiliar p
     f.db.close()
   }
 })
+
+it('keeps a rejected suggestion in Inbox and learns without provider work', async () => {
+  const f = fixture()
+  try {
+    const threadId = f.put('digest', outreach)
+    classify(f, threadId)
+    const card = triageQueue(f.db, { threadId, limit: 1 }).cards[0]
+    if (!card) throw new Error('Missing suggestion')
+    const input = {
+      threadId,
+      decision: 'filter.keep' as const,
+      expectedRevision: card.threadRevision,
+      expectedInboxMessageIds: [card.messageId],
+      predictionId: card.predictionId,
+      clientActionId: randomUUID(),
+    }
+    const keep = () => reviewFilter(f.store, f.principal, input)
+    for (const changed of [
+      { predictionId: 'stale' },
+      { expectedRevision: input.expectedRevision + 1 },
+      { expectedInboxMessageIds: ['stale'] },
+      { expectedInboxMessageIds: undefined },
+    ]) {
+      expect(() => reviewFilter(f.store, f.principal, { ...input, ...changed })).toThrow()
+    }
+    expect(keep().status).toBe('applied')
+    expect(keep().mutationIds).toEqual([])
+    expect(
+      f.db
+        .prepare('SELECT label_id,prediction_id FROM triage_event WHERE action_id=?')
+        .all(input.clientActionId),
+    ).toEqual([{ label_id: 'filter.keep', prediction_id: card.predictionId }])
+    expect(f.db.prepare('SELECT 1 FROM screening_work').get()).toBeUndefined()
+    expect(await f.gmail.getMessageLabels('digest')).toContain('INBOX')
+    const suggested = (id: string) =>
+      triageQueue(f.db, { threadId: id, limit: 1 }).cards.some((c) => c.suggestFilter)
+    expect(suggested(threadId)).toBe(false)
+    const next = f.put('nextdigest', outreach)
+    classify(f, next)
+    expect(suggested(next)).toBe(false)
+    const other = f.put('otherdigest', { ...outreach, from: 'else@example.org' })
+    classify(f, other)
+    expect(suggested(other)).toBe(true)
+    await f.handlers[keep().kind]?.undo(f.principal, input.clientActionId)
+    const afterUndo = f.put('afterundo', outreach)
+    classify(f, afterUndo)
+    expect(suggested(afterUndo)).toBe(true)
+  } finally {
+    f.db.close()
+  }
+})

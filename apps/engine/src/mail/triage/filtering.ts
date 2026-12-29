@@ -124,13 +124,16 @@ export function reviewFilter(store: MailStore, principal: Principal, input: Filt
     }
     const thread = threadInput(db, input.threadId)
     if (!thread) throw new SenderError('Thread is no longer available', 404)
+    // A rejected Inbox suggestion is an annotation. Restore remains a provider move.
+    const keep = input.decision === 'filter.keep' && !!input.predictionId
+    if (keep && (!input.expectedInboxMessageIds || input.messageIds || input.expectedInboxTarget))
+      throw new SenderError('Keep requires the reviewed Inbox messages')
     const exactInbox = input.decision === 'filter.filtered' && input.expectedInboxMessageIds
     if (!exactInbox && thread.modseq !== input.expectedRevision)
       throw new SenderError('The Thread changed. Refresh and retry.')
     if (
       input.predictionId &&
-      (input.decision !== 'filter.filtered' ||
-        thread.handled_id === thread.input_id ||
+      (thread.handled_id === thread.input_id ||
         !db
           .prepare(`
       SELECT 1 FROM thread WHERE id = ? AND filter_suggestion_event_id = ?
@@ -141,9 +144,10 @@ export function reviewFilter(store: MailStore, principal: Principal, input: Filt
       throw new SenderError(
         'The Filter suggestion changed while saving. Review the current Thread before filtering.',
       )
-    const source = sourceLabel(db, thread.account_id, input.decision === 'filter.keep')
+    const restore = input.decision === 'filter.keep' && !keep
+    const source = sourceLabel(db, thread.account_id, restore)
     const available = source ? matchingMessages(db, input.threadId, source) : []
-    const inboxIds = exactInbox ? new Set(exactInbox) : null
+    const inboxIds = keep || exactInbox ? new Set(input.expectedInboxMessageIds) : null
     if (
       inboxIds &&
       (inboxIds.size !== available.length || available.some(({ id }) => !inboxIds.has(id)))
@@ -159,14 +163,16 @@ export function reviewFilter(store: MailStore, principal: Principal, input: Filt
         input.expectedInboxTarget !== inboxTargetDigest(available.map(({ id }) => id).sort()))
     )
       throw new SenderError('The exact Inbox messages changed. Refresh and retry.')
-    const messages = input.messageIds
-      ? available.filter(({ id }) => input.messageIds?.includes(id))
-      : available
+    const messages = keep
+      ? available.filter(({ id }) => id === thread.input_id)
+      : input.messageIds
+        ? available.filter(({ id }) => input.messageIds?.includes(id))
+        : available
     if (input.messageIds && messages.length !== input.messageIds.length)
       throw new SenderError('The exact message selection changed. Refresh and retry.')
     if (messages.some(({ id }) => !arrivalKey(db, id)))
       throw new SenderError('The exact IMAP message location could not be verified')
-    if (!messages.length || (input.decision === 'filter.filtered' && !thread.in_inbox))
+    if (!messages.length || (!restore && !thread.in_inbox))
       throw new SenderError('The Thread is no longer in the source mailbox')
     if (
       db
@@ -185,7 +191,7 @@ export function reviewFilter(store: MailStore, principal: Principal, input: Filt
       principal.tokenId,
       OWNER,
       { ...request, mailboxGeneration: generation(db, thread.account_id) },
-      messages.map(({ id }) => id),
+      keep ? [] : messages.map(({ id }) => id),
     )
     ownerReasonRetry(db, id, reason)
     let primaryReasonId: string | undefined
@@ -198,11 +204,9 @@ export function reviewFilter(store: MailStore, principal: Principal, input: Filt
         mid: message.id,
         revision: thread.modseq,
         label: input.decision,
-        source:
-          input.decision === 'filter.keep'
-            ? 'restore_filtered'
-            : (input.source ?? 'thread-action').replace('-', '_'),
-        restore: input.decision === 'filter.keep',
+        source: restore ? 'restore_filtered' : (input.source ?? 'thread-action').replace('-', '_'),
+        restore,
+        reviewedSender: thread.input_id === message.id,
         predictionId: input.predictionId,
         learnSender:
           process.env.AMC_AUTO_FILTER === '1' &&
@@ -212,6 +216,12 @@ export function reviewFilter(store: MailStore, principal: Principal, input: Filt
         reason: primaryReasonId ? undefined : reason,
       })
       primaryReasonId ??= eventId
+    }
+    if (keep) {
+      db.prepare(
+        'UPDATE thread SET filter_suggestion_message_id=NULL, filter_suggestion_event_id=NULL WHERE id=?',
+      ).run(input.threadId)
+      store.recordChange('thread', input.threadId, 'upsert')
     }
     return filterStatus(db, {
       id,
@@ -254,6 +264,23 @@ export function filterActions(
     },
   }
   return { [OWNER]: handler }
+}
+
+// Only an explicit Inbox Keep suppresses future suggestions. Ordinary Restore
+// stops automation but does not imply that every later suggestion is unwanted.
+export function prefersInbox(db: Db, account: string, gen: number, sender?: string | null) {
+  if (!sender) return false
+  const latest = db
+    .prepare(`
+    SELECT e.label_id, e.prediction_id, e.source FROM triage_event e
+    JOIN owner_action a ON a.id=e.action_id
+    WHERE e.account_id=? AND e.account_generation=? AND e.axis='filter' AND e.kind='decision'
+      AND e.features_json ->> 'senderHash'=? AND e.detail_json ->> 'reviewedSender'=1
+      AND a.undo_requested_at IS NULL AND e.source!='restore_filtered'
+    ORDER BY e.seq DESC LIMIT 1
+  `)
+    .get(account, gen, sender)
+  return latest?.label_id === 'filter.keep' && !!latest.prediction_id
 }
 
 export function suggestFilter(store: MailStore, threadId: string, mid: string, eventId: string) {

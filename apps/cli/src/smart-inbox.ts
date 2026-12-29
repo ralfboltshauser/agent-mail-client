@@ -158,6 +158,32 @@ export function registerSmartInboxCommands(
       )
       console.log(JSON.stringify(page, null, 2))
     })
+  triage
+    .command('keep')
+    .description('Decline a Filter suggestion without moving mail')
+    .argument('<thread-id>')
+    .requiredOption('--prediction <id>', 'reviewed suggestion ID')
+    .requiredOption('--revision <n>', 'reviewed Thread revision')
+    .requiredOption('--inbox-message <ids...>', 'all reviewed incoming Inbox message IDs')
+    .option('--action-id <id>', 'reuse this action UUID on retry')
+    .action(async (threadId, { prediction, revision, inboxMessage, actionId }) => {
+      if (!/^\d+$/.test(revision)) throw new Error('Expected a nonnegative Thread revision')
+      const body = FilterReviewInput.parse({
+        threadId,
+        decision: 'filter.keep',
+        predictionId: prediction,
+        expectedRevision: Number(revision),
+        expectedInboxMessageIds: inboxMessage,
+        clientActionId: actionId ?? randomUUID(),
+        source: 'cli',
+      })
+      printOwnerAction(
+        await authed(config())<OwnerActionStatus>('/v1/filtered/decisions', {
+          method: 'POST',
+          body,
+        }),
+      )
+    })
   for (const command of ['filter', 'restore'] as const) {
     triage
       .command(command)

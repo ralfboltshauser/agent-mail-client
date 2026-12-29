@@ -26,6 +26,7 @@ export function FilterSuggestions({
     load,
     apply,
     selected,
+    total,
   } = useFilterSuggestions(accountId, store)
   if (!open && (count === 0 || count === undefined)) return null
   return (
@@ -55,20 +56,24 @@ export function FilterSuggestions({
                   Filter suggestions
                 </Dialog.Title>
                 <Dialog.Description className="text-sm text-muted-foreground">
-                  Uncheck threads to keep. AMC can learn from the ones you filter.
+                  Uncheck to keep in Inbox. AMC won’t suggest filtering those senders again.
                 </Dialog.Description>
               </div>
               {error
                 ? !results.size && <Button onClick={() => void load()}>Retry</Button>
                 : !!rows?.length && (
                     <Button
-                      disabled={busy || !selected.length}
+                      disabled={busy || !total}
                       onClick={() => void apply()}
                       className="tabular-nums"
                     >
                       {busy
-                        ? `Applying ${results.size}/${selected.length}…`
-                        : `${selected.length === rows.length ? 'Apply all' : 'Apply selected'} (${selected.length})`}
+                        ? `Applying ${results.size}/${total}…`
+                        : !selected.length
+                          ? `Keep all (${total})`
+                          : selected.length === total
+                            ? `Apply all (${total})`
+                            : `Filter ${selected.length} · Keep ${total - selected.length}`}
                     </Button>
                   )}
               {!!error && !!results.size && <Button onClick={() => changeOpen(false)}>Done</Button>}
