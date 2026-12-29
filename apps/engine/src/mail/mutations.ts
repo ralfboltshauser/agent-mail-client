@@ -899,7 +899,7 @@ export class Mutations {
       throw new Error('Gmail did not provide a history checkpoint')
     const screen = this.#screenRequest(row)
     const messages =
-      screen?.work === 'screen' && !screen.filtered
+      screen?.work === 'screen' && (!screen.filtered || screen.address)
         ? await api
             .getMessage(screen.mid.slice(account.length + 1), true)
             .then((message) => (message ? [message] : []))
@@ -924,7 +924,12 @@ export class Mutations {
         patchFor = (id, labels) =>
           id === screen.mid &&
           screen.destination &&
-          (screen.filtered || (from && normalizeSender(from.address) === screen.address)) &&
+          ((screen.filtered && !screen.address) ||
+            (from &&
+              normalizeSender(from.address) === screen.address &&
+              (!screen.filtered ||
+                (!labels.includes(labelId(account, 'IMPORTANT')) &&
+                  !labels.includes(labelId(account, 'STARRED')))))) &&
           labels.includes(screen.restore ? screen.destination : inbox) &&
           !['SPAM', 'TRASH', 'SENT', 'DRAFT'].some((label) =>
             labels.includes(labelId(account, label)),
@@ -1387,7 +1392,7 @@ export class Mutations {
       transaction(this.#db, () => {
         const destination = labelId(accountId, providerId)
         const inbox = labelId(accountId, 'INBOX')
-        for (const { action_id, message_id, request } of eligible) {
+        for (const { action_id, message_id, request, kind: workKind } of eligible) {
           if (!this.#screeningAllowed(action_id, message_id, filtered)) continue
           const restore = filtered && JSON.parse(request).decision === 'filter.keep'
           const source = this.#db
@@ -1405,7 +1410,8 @@ export class Mutations {
               actionId: action_id,
               mid: message_id,
               destination,
-              ...(filtered ? { filtered, restore } : { address: source.address }),
+              ...(filtered ? { filtered, restore } : {}),
+              ...(!filtered || workKind === 'filter:automatic' ? { address: source.address } : {}),
             }),
             this.#thread(String(source.thread_id)),
             {},

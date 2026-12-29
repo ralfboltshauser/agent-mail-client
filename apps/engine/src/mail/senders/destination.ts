@@ -55,7 +55,7 @@ function ready(store: MailStore, account: string, candidate: Candidate, filtered
       .run(account, label.providerId, validity ?? null, mailboxId ?? null)
     store.putLabel(account, label)
     const active = filtered
-      ? "SELECT id FROM owner_action WHERE account_id = ? AND kind = 'filter:review' AND undo_requested_at IS NULL"
+      ? "SELECT id FROM owner_action WHERE account_id = ? AND kind IN ('filter:review','filter:automatic') AND undo_requested_at IS NULL"
       : "SELECT action_id FROM sender_rule WHERE account_id = ? AND decision = 'block'"
     const rows = store.db
       .prepare(`

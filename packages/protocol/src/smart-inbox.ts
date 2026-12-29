@@ -55,7 +55,13 @@ export interface FilteredPage {
     revision: number
     labelId: 'filter.filtered'
     placements: (
-      | { messageId: string; origin: 'owner'; actionId: string; source: string; status: string }
+      | {
+          messageId: string
+          origin: 'owner' | 'automatic'
+          actionId: string
+          source: string
+          status: string
+        }
       | { messageId: string; origin: 'unknown' }
     )[]
   }[]

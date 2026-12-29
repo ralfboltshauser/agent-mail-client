@@ -36,6 +36,25 @@ async function settle(queue: Mutations) {
   for (let pass = 0; pass < 5; pass++) await queue.tick()
 }
 
+function grantLease(db: ReturnType<typeof testDb>) {
+  const name = `triage-${randomUUID()}`
+  const expiresAt = Date.now() + 60_000
+  const { secret } = issueToken(db, {
+    kind: 'agent',
+    name,
+    accountId: 'a',
+    scopes: ['read', 'organize'],
+    expiresAt,
+  })
+  db.prepare('INSERT INTO triage_lease (slot, holder, expires_at) VALUES (1, ?, ?)').run(
+    name,
+    expiresAt,
+  )
+  const agent = authenticate(db, secret)
+  if (!agent) throw new Error('Expected lease bearer')
+  return agent
+}
+
 function fixture() {
   const db = testDb()
   db.exec(`
@@ -75,24 +94,7 @@ function fixture() {
       clientActionId: randomUUID(),
       expectedRevision: threadInput(db, threadId)?.modseq ?? -1,
     })
-  const lease = () => {
-    const name = `triage-${randomUUID()}`
-    const expiresAt = Date.now() + 60_000
-    const { secret } = issueToken(db, {
-      kind: 'agent',
-      name,
-      accountId: 'a',
-      scopes: ['read', 'organize'],
-      expiresAt,
-    })
-    db.prepare('INSERT INTO triage_lease (slot, holder, expires_at) VALUES (1, ?, ?)').run(
-      name,
-      expiresAt,
-    )
-    const agent = authenticate(db, secret)
-    if (!agent) throw new Error('Expected lease bearer')
-    return agent
-  }
+  const lease = () => grantLease(db)
   return {
     db,
     store,
@@ -619,6 +621,7 @@ it.each([
     const sealer = new Sealer(randomBytes(32))
     const imap = new FakeImap()
     imap.capabilities.set(capability, true)
+    vi.stubEnv('AMC_AUTO_FILTER', '1')
     const uid = imap.add('INBOX', 'Message-ID: <target@example.test>')
     const unrelated = imap.add('INBOX', 'Message-ID: <unrelated@example.test>', 'Unrelated', [
       '\\Deleted',
@@ -675,13 +678,38 @@ it.each([
       expect(create).toHaveBeenCalledTimes(destination === 'existing' ? 0 : 1)
       expect(imap.folder('INBOX').messages.has(uid)).toBe(false)
       expect(imap.folder(FILTERED_LABEL).messages.size).toBe(1)
+      if (destination === 'new') {
+        db.exec("INSERT OR REPLACE INTO sender_scan (account_id,ready) VALUES ('a',1)")
+        const repeat = imap.add(
+          'INBOX',
+          'Message-ID: <repeat@example.test>\r\nSubject: Free SEO audit',
+          'We offer SEO services.',
+        )
+        const mail = imap.folder('INBOX').messages.get(repeat)
+        if (!mail) throw new Error('Missing repeat arrival')
+        mail.internalDate = new Date()
+        await sync.checkMail()
+        const find = () =>
+          db
+            .prepare(
+              "SELECT thread_id FROM message WHERE trim(rfc_message_id, '<>')='repeat@example.test'",
+            )
+            .get()?.thread_id
+        await vi.waitFor(() => expect(find()).toBeTruthy())
+        classify({ db, store, lease: () => grantLease(db) }, String(find()))
+        await settle(queue)
+        expect(imap.folder('INBOX').messages.has(repeat)).toBe(false)
+        expect(imap.folder(FILTERED_LABEL).messages.size).toBe(2)
+      }
       const restore = decide('filter.keep')
       await settle(queue)
       expect(
         await filterActions(store, () => {})[restore.kind]?.get(restore.actionId),
       ).toMatchObject({ status: 'applied' })
-      expect(db.prepare('SELECT DISTINCT arrival_key FROM triage_event').all()).toHaveLength(1)
-      expect(imap.folder(FILTERED_LABEL).messages.size).toBe(0)
+      expect(db.prepare('SELECT DISTINCT arrival_key FROM triage_event').all()).toHaveLength(
+        destination === 'new' ? 2 : 1,
+      )
+      expect(imap.folder(FILTERED_LABEL).messages.size).toBe(destination === 'new' ? 1 : 0)
       expect(imap.folder('INBOX').messages.size).toBe(2)
       expect(imap.folder('INBOX').messages.has(unrelated)).toBe(true)
       expect(imap.writes.some(({ command }) => command === 'EXPUNGE')).toBe(false)
@@ -954,5 +982,163 @@ it('rejects a filter suggestion handled elsewhere while a batch is applying', ()
     expect(db.prepare('SELECT 1 FROM screening_work').get()).toBeUndefined()
   } finally {
     db.close()
+  }
+})
+
+function classify(
+  f: Pick<ReturnType<typeof fixture>, 'db' | 'store' | 'lease'>,
+  threadId: string,
+  protection: SubmitTriagePrediction['outputs']['protection'] = 'routine',
+  confidence: 'high' | 'medium' = 'high',
+) {
+  f.db.exec('DELETE FROM triage_lease')
+  const agent = f.lease()
+  const request = prediction(prepareContext(f.db, agent, 'a', [{ id: threadId }]))
+  request.producer.harnessId = 'claude'
+  request.outputs.protection = protection
+  if (request.outputs.filter) request.outputs.filter.confidence = confidence
+  expect(submitPrediction(f.store, agent, request)).not.toHaveProperty('error')
+}
+
+it('uses a manual Filter out for later routine pitches only and stops on Restore', async () => {
+  vi.stubEnv('AMC_AUTO_FILTER', '1')
+  const f = fixture()
+  try {
+    const original = f.put('original')
+    f.review(original)
+    await settle(f.queue)
+    const repeat = f.put('repeat', {
+      subject: 'Can we build your app?',
+      body: 'We offer mobile app development services.',
+    })
+    classify(f, repeat)
+    await settle(f.queue)
+    expect(await f.gmail.getMessageLabels('repeat')).not.toContain('INBOX')
+    expect(listFiltered(f.db, 'a', undefined, 20, repeat).threads[0]?.placements[0]).toMatchObject({
+      origin: 'automatic',
+    })
+    f.review(repeat, 'filter.keep')
+    await settle(f.queue)
+    classify(
+      f,
+      f.put('later', {
+        subject: 'Can we build your app?',
+        body: 'We offer mobile app development services.',
+      }),
+    )
+    await settle(f.queue)
+    expect(await f.gmail.getMessageLabels('later')).toContain('INBOX')
+  } finally {
+    f.db.close()
+  }
+})
+
+const outreach = { subject: 'Free SEO audit', body: 'We offer SEO services for your website.' }
+
+it('keeps protected, doubtful, unrelated and older mail despite matching sender or pitch', async () => {
+  vi.stubEnv('AMC_AUTO_FILTER', '1')
+  const f = fixture()
+  try {
+    f.review(f.put('seed'))
+    await settle(f.queue)
+    const examples = [
+      { subject: 'Your receipt' },
+      { subject: 'Sicherheit und Anmeldung' },
+      { subject: 'Re: Follow-up' },
+      { subject: 'Meeting', body: 'Can we meet on Tuesday?' },
+      { labels: ['INBOX', 'IMPORTANT'] },
+      { labels: ['INBOX', 'STARRED'] },
+      { date: Date.now() - 10000 },
+      { from: 'other@example.test' },
+    ]
+    for (const [index, opts] of examples.entries())
+      classify(f, f.put(`safe${index}`, { ...outreach, ...opts }))
+    classify(f, f.put('unsure', outreach), 'uncertain')
+    classify(f, f.put('bill', outreach), 'billing')
+    classify(f, f.put('medium', outreach), 'routine', 'medium')
+    expect(f.db.prepare("SELECT id FROM owner_action WHERE kind='filter:automatic'").all()).toEqual(
+      [],
+    )
+  } finally {
+    f.db.close()
+  }
+})
+
+it('cannot learn from completed work without a verified move', async () => {
+  vi.stubEnv('AMC_AUTO_FILTER', '1')
+  const f = fixture()
+  try {
+    f.review(f.put('seed'))
+    await settle(f.queue)
+    f.db.exec(
+      "UPDATE mutation SET write_journal='[]' WHERE id IN (SELECT mutation_id FROM screening_work)",
+    )
+    classify(f, f.put('new', outreach))
+    await settle(f.queue)
+    expect(await f.gmail.getMessageLabels('new')).toContain('INBOX')
+  } finally {
+    f.db.close()
+  }
+})
+
+it('rechecks the supporting decision before dispatch and never trains on automatic moves', async () => {
+  vi.stubEnv('AMC_AUTO_FILTER', '1')
+  const f = fixture()
+  try {
+    const approval = f.review(f.put('seed'))
+    await settle(f.queue)
+    classify(f, f.put('new', outreach))
+    expect(
+      f.db.prepare("SELECT id FROM owner_action WHERE kind='filter:automatic'").all(),
+    ).toHaveLength(1)
+    await f.handlers[approval.kind]?.undo(f.principal, approval.actionId)
+    await settle(f.queue)
+    expect(await f.gmail.getMessageLabels('new')).toContain('INBOX')
+    expect(
+      f.db.prepare("SELECT * FROM triage_event WHERE message_id='a:new' AND kind='decision'").all(),
+    ).toHaveLength(0)
+  } finally {
+    f.db.close()
+  }
+})
+
+it('requires a week of unanimous assessed evidence before filtering unfamiliar pitches, then pauses on restore', async () => {
+  vi.stubEnv('AMC_AUTO_FILTER', '1')
+  const f = fixture()
+  const start = Date.now() - 8 * 86400000
+  const clock = vi.spyOn(Date, 'now')
+  try {
+    const offer = (i: number) => {
+      const thread = f.put(`pitch${i}`, {
+        ...outreach,
+        from: `agency${i}@pitch${i === 31 ? 1 : i}.test`,
+      })
+      classify(f, thread)
+      return thread
+    }
+    for (let i = 0; i < 30; i++) {
+      clock.mockReturnValue(start + i * 100000)
+      const thread = offer(i)
+      expect(
+        f.db.prepare("SELECT id FROM owner_action WHERE kind='filter:automatic'").get(),
+      ).toBeUndefined()
+      f.review(thread)
+      await settle(f.queue)
+    }
+    clock.mockReturnValue(start + 86400000)
+    f.review(offer(30))
+    await settle(f.queue)
+    clock.mockReturnValue(start + 8 * 86400000)
+    const promoted = offer(31)
+    await settle(f.queue)
+    expect(await f.gmail.getMessageLabels('pitch31')).not.toContain('INBOX')
+    f.review(promoted, 'filter.keep')
+    await settle(f.queue)
+    offer(32)
+    await settle(f.queue)
+    expect(await f.gmail.getMessageLabels('pitch32')).toContain('INBOX')
+  } finally {
+    clock.mockRestore()
+    f.db.close()
   }
 })

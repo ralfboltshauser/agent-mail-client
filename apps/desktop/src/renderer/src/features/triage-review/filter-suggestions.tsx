@@ -55,7 +55,7 @@ export function FilterSuggestions({
                   Filter suggestions
                 </Dialog.Title>
                 <Dialog.Description className="text-sm text-muted-foreground">
-                  Checked threads move to Filtered. Uncheck any to keep in Inbox.
+                  Uncheck threads to keep. AMC can learn from the ones you filter.
                 </Dialog.Description>
               </div>
               {error
