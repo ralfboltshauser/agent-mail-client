@@ -13,6 +13,8 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
+import { requireMergedPullRequest } from './release-coverage.mjs'
+
 const home = homedir()
 const configPath = join(process.env.XDG_CONFIG_HOME || join(home, '.config'), 'amc/release.json')
 const artifactRoot = join(process.env.XDG_STATE_HOME || join(home, '.local/state'), 'amc/releases')
@@ -124,7 +126,7 @@ function planRelease() {
       return { repo, sha, head, version: latest, tag, resume: true, previous: versions.at(-2) }
     }
     if (sha === head) {
-      return { sha: head, head, tag, url: release.stdout.trim() }
+      return { repo, version: latest, sha: head, head, tag, url: release.stdout.trim() }
     }
   }
   const { version: baseline } = JSON.parse(git(['show', `${head}:apps/desktop/package.json`]))
@@ -383,7 +385,11 @@ function release(plan, target) {
 
 function main() {
   const dry = commandArgs[0] === '--dry-run'
-  if (commandArgs.length > (dry ? 1 : 0)) throw new Error('Usage: pnpm release [--dry-run]')
+  const args = dry ? commandArgs.slice(1) : commandArgs
+  if (args.length && (args.length !== 2 || args[0] !== '--pr' || !/^[1-9]\d*$/.test(args[1]))) {
+    throw new Error('Usage: pnpm release [--dry-run] [--pr <number>]')
+  }
+  const number = args[1]
   if (process.platform !== 'darwin' || process.arch !== 'arm64') {
     throw new Error('Run the AMC release from an Apple silicon Mac')
   }
@@ -391,7 +397,32 @@ function main() {
   const { target, retired } = readConfig()
   const releaseOrPlan = () => {
     const plan = planRelease()
+    if (number) {
+      const pr = JSON.parse(
+        run('gh', [
+          'api',
+          `repos/${plan.repo}/pulls/${number}`,
+          '--jq',
+          '{merged,merge_commit_sha}',
+        ]),
+      )
+      requireMergedPullRequest(
+        plan,
+        number,
+        pr,
+        (from, to) => start('git', ['merge-base', '--is-ancestor', from, to]).status === 0,
+      )
+      console.log(`${plan.tag} includes PR #${number}`)
+    }
     if (plan.url) {
+      // Another thread may have published this commit while we were waiting.
+      if (number && !dry) {
+        requireHostRelease(target, plan)
+        if (!appRunning() || appVersion(bundle) !== plan.version) {
+          throw new Error('The running Mac app does not match the published release')
+        }
+        run('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle])
+      }
       console.log(`${plan.tag} already released at ${plan.sha}\n${plan.url}`)
     } else {
       console.log(`${plan.resume ? 'Resume' : 'Plan'} ${plan.tag} from ${plan.sha}`)

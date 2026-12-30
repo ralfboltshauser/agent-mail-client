@@ -98,6 +98,14 @@ version, and cleanup candidates. The dry run refreshes remote-tracking refs
 and checks SSH access. Build, publication, installation and deletion happen
 only in the release run.
 
+### T3 thread settlement
+
+In the AMC project settings, disable settlement on merge and set inactivity settlement to Never. These overrides belong to each T3 environment. A script configured with `runOnSettle` runs after settlement and cannot check its prerequisites.
+
+The owning thread stays active before merge and runs `pnpm release --dry-run --pr <number>` followed by `pnpm release --pr <number>`. The runner checks that GitHub reports a merge and that the selected release contains its merge commit. If an older checkpoint needs to finish first, resume it with `pnpm release` and then retry both guarded commands. A concurrent release can cover the same PR. In that case the guarded command checks the published version against the live Host and signed, running Mac app. Settle only after the guarded run succeeds. On failure keep the thread open with the failed stage and recovery step.
+
+### Release setup
+
 Set up the local signing identity described above. Authenticate Git and
 `gh` for write access to the repository and configure SSH for the provisioned
 Ubuntu Engine Host. The SSH login must be able to run deployment commands

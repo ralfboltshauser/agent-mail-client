@@ -8,6 +8,7 @@ fi
 
 pnpm install --frozen-lockfile
 bash test/release/activate-host.sh
+node --test test/release/coverage.test.mjs
 pnpm check
 pnpm build
 pnpm test:html-reader -AppleShowScrollBars Always
