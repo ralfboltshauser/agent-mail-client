@@ -724,3 +724,118 @@ it('resolves avatars only in the visible virtual range and commits only the chan
   expect(resolveSenderAvatars).toHaveBeenCalledTimes(2)
   expect(messages()).toEqual(visibleMessages())
 })
+
+function sameSender(rows: ThreadSummary[]): ThreadSummary[] {
+  return rows.map((row) => ({
+    ...row,
+    inboxSender: {
+      accountId: row.accountId,
+      address: 'same@example.test',
+      status: 'new',
+      messageId: row.id,
+      revision: 1,
+    },
+  }))
+}
+
+it('keeps a grouped sender visible while trashing its representative', async () => {
+  const { api } = await mountSections(sameSender)
+  const list = listbox()
+  act(() => list.focus())
+  const card = selected()
+  const gate = deferred<void>()
+  const write = api.organise
+  const organise = vi.spyOn(api, 'organise').mockImplementationOnce(async (action) => {
+    await gate.promise
+    return write(action)
+  })
+  await act(async () => fireEvent.keyDown(list, { key: 'Backspace' }))
+  expect(organise).toHaveBeenCalledExactlyOnceWith({
+    kind: 'trash',
+    threadId: 'thread-1',
+    value: true,
+  })
+  expect(card.isConnected).toBe(true)
+  await act(async () => gate.resolve())
+  expect(selected()).toBe(card)
+  expect(card.dataset.threadId).not.toBe('thread-1')
+})
+
+it('trashes successive sender rows while writes and the next reader are still pending', async () => {
+  const { api, emitChanged } = await mountSections(sameSender)
+  const detail = deferred<void>()
+  const read = api.thread.getMockImplementation()
+  if (!read) throw new Error('Missing detail reader')
+  api.thread.mockImplementation(async (id) => {
+    await detail.promise
+    return read(id)
+  })
+  await act(async () => fireEvent.click(selected()))
+  const list = listbox()
+  const [first, second, third] = options()
+  const slow = deferred<void>()
+  const write = api.organise
+  const organise = vi.spyOn(api, 'organise').mockImplementationOnce(async () => {
+    await slow.promise
+    throw new Error('Synthetic trash failure')
+  })
+  const next = deferred<void>()
+  organise.mockImplementationOnce(async (action) => {
+    await next.promise
+    return write(action)
+  })
+  const press = () => fireEvent.keyDown(list, { key: 'Backspace' })
+  await act(async () => press())
+  expect(selected()).toBe(second)
+  expect(first.isConnected).toBe(false)
+  await act(async () => press())
+  expect(selected()).toBe(third)
+  expect(organise.mock.calls).toEqual(
+    [first, second].map((node) => [
+      { kind: 'trash', threadId: node.dataset.threadId, value: true },
+    ]),
+  )
+  await act(async () => emitChanged())
+  expect(rowIds()).not.toContain(first.dataset.threadId)
+  expect(rowIds()).not.toContain(second.dataset.threadId)
+  await act(async () => next.resolve())
+  await act(async () => slow.resolve())
+  await act(async () => detail.resolve())
+  expect(rowIds()).toContain(first.dataset.threadId)
+  expect(rowIds()).not.toContain(second.dataset.threadId)
+  expect(selected()).toBe(third)
+  expect(document.activeElement).toBe(list)
+  await act(async () => fireEvent.keyDown(list, { key: 'z' }))
+  expect(rowIds()).toContain(second.dataset.threadId)
+  expect(selected()).toBe(third)
+})
+
+it('keeps trashed Inbox rows hidden through a delayed list refresh and ignores held Backspace', async () => {
+  const { api } = await mountSections()
+  const list = listbox()
+  act(() => list.focus())
+  const [first, second, third] = options()
+  const refresh = deferred<void>()
+  const read = api.threads.getMockImplementation()
+  if (!read) throw new Error('Missing list reader')
+  api.threads.mockImplementation(async (query) => {
+    const result = await read(query)
+    await refresh.promise
+    return result
+  })
+  const organise = vi.spyOn(api, 'organise')
+  const press = (repeat = false) => fireEvent.keyDown(list, { key: 'Backspace', repeat })
+  await act(async () => press())
+  await act(async () => press(true))
+  expect(organise).toHaveBeenCalledTimes(1)
+  expect(first.isConnected).toBe(false)
+  expect(selected()).toBe(second)
+  await act(async () => press())
+  expect(selected()).toBe(third)
+  expect(second.isConnected).toBe(false)
+  await act(async () => refresh.resolve())
+  expect(selected()).toBe(third)
+  expect(document.activeElement).toBe(list)
+  expect(rowIds()).not.toContain(first.dataset.threadId)
+  expect(rowIds()).not.toContain(second.dataset.threadId)
+})
