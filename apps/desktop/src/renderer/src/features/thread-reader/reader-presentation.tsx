@@ -24,13 +24,17 @@ export function ReaderPresentation({
   const stagedLayer = useRef<HTMLDivElement>(null)
   const { loading, expanded, scrollRef } = view
   if (releasedId !== undefined && releasedId !== selectedId) setReleasedId(undefined)
+  // Until detail arrives we cannot tell whether the next body needs an iframe.
+  // Keep an already readable message through both the detail and sizing waits.
   const pendingId =
     selectedId &&
     selectedId !== releasedId &&
     presented &&
     presented.thread.id !== selectedId &&
-    (data || loading) &&
-    presented.messages.some((message) => message.hasHtml)
+    (loading ||
+      (data &&
+        (presented.messages.some((message) => message.hasHtml) ||
+          data.messages.some((message) => message.hasHtml))))
       ? selectedId
       : undefined
   const switching = pendingId !== undefined
@@ -46,9 +50,9 @@ export function ReaderPresentation({
     let active = true
     const check = () => {
       if (!active) return
-      const hasReadyHtml = [...(outgoing?.querySelectorAll('[data-reader-html-ready]') ?? [])].some(
-        (frame) => !frame.closest('[hidden]'),
-      )
+      const hasReadyBody = [
+        ...(outgoing?.querySelectorAll('[data-reader-html-ready], [data-reader-text-ready]') ?? []),
+      ].some((body) => !body.closest('[hidden]'))
       const hasPendingBody = [
         ...(incoming?.querySelectorAll('[data-reader-body-pending]') ?? []),
       ].some(
@@ -56,7 +60,7 @@ export function ReaderPresentation({
           !body.closest('[hidden]') &&
           body.getBoundingClientRect().top < (incoming?.getBoundingClientRect().bottom ?? 0),
       )
-      if (!hasReadyHtml || (incoming && !hasPendingBody)) setReleasedId(pendingId)
+      if (!hasReadyBody || (incoming && !hasPendingBody)) setReleasedId(pendingId)
     }
     const observer = incoming ? new MutationObserver(check) : null
     if (incoming && observer) {

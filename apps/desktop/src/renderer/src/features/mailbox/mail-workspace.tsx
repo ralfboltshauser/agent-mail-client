@@ -5,7 +5,7 @@ import { AppSidebar, systemViews } from '@/components/app-sidebar'
 import { CommandPalette } from '@/components/command-palette'
 import { DraftsView, OutboxView } from '@/components/compose-views'
 import { MailSettings } from '@/components/mail-settings'
-import { canTrash, OrganiseNotices, OrganisePicker } from '@/components/organise'
+import { archiveControl, canTrash, OrganiseNotices, OrganisePicker } from '@/components/organise'
 import { ShortcutsDialog } from '@/components/shortcuts-dialog'
 import { SyncAlert } from '@/components/sync-alert'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
@@ -313,6 +313,16 @@ export function MailWorkspace({
     setAccountId(id)
     select(null, mailboxKey(id, view, filter))
   }
+  // The outgoing reader stays inert. Only the focused list may act on the
+  // newly selected thread while its formatted body is being measured.
+  const listAccount =
+    readerSwitching && activeThread
+      ? accounts.find((account) => account.id === activeThread.accountId)
+      : undefined
+  const pendingArchive =
+    sectioned && !expanded && listAccount && activeThread && selectedDetail?.complete
+      ? archiveControl(activeThread, listAccount, labels)
+      : undefined
   const { commandActions, appActions, copyReference } = useMailCommands({
     accounts,
     selected: actionableSelection,
@@ -321,6 +331,7 @@ export function MailWorkspace({
     ownView,
     snoozeEnabled,
     actions,
+    pendingArchive,
     trashSelected:
       sectioned &&
       !expanded &&
@@ -496,7 +507,7 @@ export function MailWorkspace({
             }
           />
         )}
-        {sectioned && organise.controls.some(({ id }) => id === 'archive') && (
+        {sectioned && (pendingArchive || organise.controls.some(({ id }) => id === 'archive')) && (
           <InboxArchiveLookahead
             engineUrl={engineUrl}
             mailbox={mailbox.query}

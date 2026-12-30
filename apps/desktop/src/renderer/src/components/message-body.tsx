@@ -146,6 +146,7 @@ export const TextBody = memo(function TextBody({ text }: { text: string }) {
   return (
     <div
       ref={body}
+      data-reader-text-ready=""
       className="max-w-[65ch] select-text wrap-anywhere whitespace-pre-wrap text-sm leading-[1.7] text-foreground/95"
     >
       {linkify(visible.join('\n').trimEnd())}

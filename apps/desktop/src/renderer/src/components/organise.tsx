@@ -107,6 +107,31 @@ export function canTrash(
   )
 }
 
+export function archiveControl(
+  thread: ThreadSummary,
+  account: Pick<AccountSummary, 'kind' | 'imapMoves'> | undefined,
+  labels: Label[],
+): Control | undefined {
+  if (thread.labelIds.includes(`${thread.accountId}:TRASH`)) return
+  if (
+    account?.kind === 'imap' &&
+    (account.imapMoves === false ||
+      !thread.labelIds.includes(`${thread.accountId}:INBOX`) ||
+      !labels.some(
+        (label) =>
+          label.accountId === thread.accountId && label.id === `${thread.accountId}:ARCHIVE`,
+      ))
+  )
+    return
+  return {
+    name: 'Archive',
+    id: 'archive',
+    key: 'e',
+    icon: Archive,
+    run: () => void run({ kind: 'archive', threadId: thread.id }, 'Archived'),
+  }
+}
+
 export function useOrganise(
   thread: ThreadSummary | null,
   snoozeEnabled = false,
@@ -134,24 +159,9 @@ export function useOrganise(
     const accountLabels = labels.filter((label) => label.accountId === thread.accountId)
     const has = (id: string) =>
       accountLabels.some((label) => label.id === `${thread.accountId}:${id}`)
-    if (
-      !trashed &&
-      (!imap ||
-        (canMove && has('ARCHIVE') && thread.labelIds.includes(`${thread.accountId}:INBOX`)))
-    )
-      controls.push({
-        name: 'Archive',
-        id: 'archive',
-        key: 'e',
-        icon: Archive,
-        run: () => void run({ kind: 'archive', threadId }, 'Archived'),
-      })
-    if (
-      !trashed &&
-      snoozeEnabled &&
-      (!imap ||
-        (canMove && has('ARCHIVE') && thread.labelIds.includes(`${thread.accountId}:INBOX`)))
-    )
+    const archive = archiveControl(thread, account, accountLabels)
+    if (archive) controls.push(archive)
+    if (archive && snoozeEnabled)
       controls.push({
         name: 'Snooze',
         id: 'snooze',

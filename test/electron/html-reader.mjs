@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { app, BrowserWindow, nativeTheme, session } from 'electron'
 import { protectRemoteImageRequests } from '../../apps/desktop/src/main/message-image-requests.ts'
+import { checkDeleteAdvance } from './delete-advance.mjs'
 import { requests, startReaderServer } from './html-reader-server.mjs'
 import { checkTriageReader } from './triage-reader.mjs'
 
@@ -313,6 +314,7 @@ async function main() {
       await checkTriageReader(win, { origin, run, waitFor })
       return
     }
+    await checkDeleteAdvance(win, { origin, run, waitFor })
     await win.loadURL(new URL('?fixture=html-reader', origin).href)
 
     const selectThread = async (number, marker) => {
