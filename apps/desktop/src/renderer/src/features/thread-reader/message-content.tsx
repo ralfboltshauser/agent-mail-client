@@ -157,11 +157,11 @@ export function MessageContent({
     hasHtml && (!preparedHtml || cachedHtml.state !== 'first-load') && readyHtml === null,
     preparedBody && !rawHtml && htmlAttempt === 0 ? null : (readyHtml ?? undefined),
   )
-  // If lookahead missed the HTML cache, the already available text can be read
-  // while the selected reader fetches HTML. A warm hit can render HTML directly.
+  // A local cache miss still has a formatted read in flight. Only expose the
+  // text alternative after that read fails, including while the user retries.
   const htmlValue = preparedBody && !html.settled ? null : html.value
   const showHtmlRetry = hasHtml && html.hasResult && (!preparedBody || !rawHtml)
-  const showText = !hasHtml || showHtmlRetry || (preparedHtml !== null && cachedHtml.data === null)
+  const showText = !hasHtml || showHtmlRetry
   const suppliedText = bodyText ?? preparedBody?.text ?? null
   const needsText = suppliedText === null && showText && !htmlValue
   const { snapshot: deferred, refresh } = useReplicaState(

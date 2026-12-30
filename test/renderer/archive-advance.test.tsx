@@ -129,7 +129,7 @@ it('advances from Archive to the already prepared successor body after the list 
   await act(async () => revalidation.resolve())
 })
 
-it('uses normal loading for a cold advance and ignores the late body after a second Archive', async () => {
+it('keeps the last readable body during a cold advance and ignores late HTML after a second Archive', async () => {
   const { adapter, detailGate, listGate, events, organise, remoteHtml } = archiveFixture()
   const visibleBody = deferred<string>()
   remoteHtml.mockReturnValue(visibleBody.promise)
@@ -142,7 +142,8 @@ it('uses normal loading for a cold advance and ignores the late body after a sec
   await act(async () => archive(list))
   await act(async () => listGate.resolve())
   expect(selected().dataset.threadId).toBe('thread-2')
-  expect(detailLoading()).toBeTruthy()
+  expect(reader()).toBeTruthy()
+  expect(detailLoading()).toBeNull()
   expect(events.filter((event) => event === 'successor detail requested')).toHaveLength(1)
 
   await act(async () => detailGate.resolve())
@@ -201,38 +202,50 @@ it('follows the latest visible section order and leaves selection alone after a 
   expect(bodyLoading()).toBeNull()
 })
 
-it('shows prepared text immediately while uncached HTML loads in the reader', async () => {
-  const adapter = rendererAdapter()
-  const { api } = adapter
-  const read = api.thread.getMockImplementation()
-  if (!read) throw new Error('Expected synthetic detail reads')
-  api.thread.mockImplementation(async (id) => {
-    const detail = await read(id)
-    if (id !== 'thread-2' || !detail) return detail
-    return {
-      ...detail,
-      messages: detail.messages.map((message) => ({
-        ...message,
-        hasHtml: true,
-        bodyText: 'Prepared readable text',
-      })),
-    }
-  })
-  const localHtml = vi.spyOn(api, 'cachedMessageHtml').mockResolvedValue(null)
-  const gate = deferred<string>()
-  const visibleHtml = vi.spyOn(api, 'messageHtml').mockReturnValue(gate.promise)
-  await mount(adapter)
-  expect(localHtml).toHaveBeenCalledWith('thread-2:latest')
-  expect(visibleHtml).not.toHaveBeenCalled()
-  expect(frame()).toBeNull()
+it.each(['success', 'failure'])(
+  'waits for the uncached HTML read before showing a body (%s)',
+  async (outcome) => {
+    const adapter = rendererAdapter()
+    const { api } = adapter
+    const read = api.thread.getMockImplementation()
+    if (!read) throw new Error('Expected synthetic detail reads')
+    api.thread.mockImplementation(async (id) => {
+      const detail = await read(id)
+      if (id !== 'thread-2' || !detail) return detail
+      return {
+        ...detail,
+        messages: detail.messages.map((message) => ({
+          ...message,
+          hasHtml: true,
+          bodyText: 'Prepared readable text',
+        })),
+      }
+    })
+    const localHtml = vi.spyOn(api, 'cachedMessageHtml').mockResolvedValue(null)
+    const gate = deferred<string | null>()
+    const visibleHtml = vi.spyOn(api, 'messageHtml').mockReturnValue(gate.promise)
+    await mount(adapter)
+    expect(localHtml).toHaveBeenCalledWith('thread-2:latest')
+    expect(visibleHtml).not.toHaveBeenCalled()
+    expect(frame()).toBeNull()
 
-  await act(async () => archive(listbox()))
-  expect(visibleHtml).toHaveBeenCalledExactlyOnceWith('thread-2:latest')
-  expect(screen.getByText('Prepared readable text')).toBeTruthy()
-  expect(bodyLoading()).toBeNull()
-  await act(async () => gate.resolve('<p>Visible HTML fetch</p>'))
-  expect(frame()?.srcdoc).toContain('Visible HTML fetch')
-})
+    await act(async () => archive(listbox()))
+    expect(visibleHtml).toHaveBeenCalledExactlyOnceWith('thread-2:latest')
+    expect(screen.queryByText('Prepared readable text')).toBeNull()
+    expect(bodyLoading()).toBeTruthy()
+    if (outcome === 'failure') {
+      await act(async () => gate.resolve(null))
+      expect(screen.getByText('Prepared readable text')).toBeTruthy()
+      expect(
+        screen.getByRole('button', { name: 'Could not load formatted email. Retry' }),
+      ).toBeTruthy()
+      expect(frame()).toBeNull()
+      return
+    }
+    await act(async () => gate.resolve('<p>Visible HTML fetch</p>'))
+    expect(frame()?.srcdoc).toContain('Visible HTML fetch')
+  },
+)
 
 it('requests the current HTML when attachment metadata supersedes a pending reply', async () => {
   const adapter = rendererAdapter()
