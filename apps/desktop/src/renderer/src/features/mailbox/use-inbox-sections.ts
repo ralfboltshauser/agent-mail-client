@@ -69,11 +69,13 @@ function inboxLayoutSelector(
     const unknown = [...order.keys()].filter((section) => !ordered.has(section)).sort()
     for (const section of [...sectionOrder, ...unknown, 'Unassigned'] as const) {
       const entry = order.get(section)
-      if (!entry || entry.rowIds.every((id) => hidden.has(id))) continue
+      // A sender card can still have mail when its representative is trashed.
+      const individual = section !== 'New senders'
+      if (!entry || (individual && entry.rowIds.every((id) => hidden.has(id)))) continue
       items.push({ kind: 'header', section, id: inboxHeaderId(section) })
       if (collapsed[section]) continue
       entry.rowIds.forEach((threadId, index) => {
-        if (hidden.has(threadId)) return
+        if (individual && hidden.has(threadId)) return
         ids.push(threadId)
         items.push({
           kind: section === 'New senders' ? 'sender' : 'thread',

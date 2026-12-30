@@ -725,19 +725,44 @@ it('resolves avatars only in the visible virtual range and commits only the chan
   expect(messages()).toEqual(visibleMessages())
 })
 
+function sameSender(rows: ThreadSummary[]): ThreadSummary[] {
+  return rows.map((row) => ({
+    ...row,
+    inboxSender: {
+      accountId: row.accountId,
+      address: 'same@example.test',
+      status: 'new',
+      messageId: row.id,
+      revision: 1,
+    },
+  }))
+}
+
+it('keeps a grouped sender visible while trashing its representative', async () => {
+  const { api } = await mountSections(sameSender)
+  const list = listbox()
+  act(() => list.focus())
+  const card = selected()
+  const gate = deferred<void>()
+  const write = api.organise
+  const organise = vi.spyOn(api, 'organise').mockImplementationOnce(async (action) => {
+    await gate.promise
+    return write(action)
+  })
+  await act(async () => fireEvent.keyDown(list, { key: 'Backspace' }))
+  expect(organise).toHaveBeenCalledExactlyOnceWith({
+    kind: 'trash',
+    threadId: 'thread-1',
+    value: true,
+  })
+  expect(card.isConnected).toBe(true)
+  await act(async () => gate.resolve())
+  expect(selected()).toBe(card)
+  expect(card.dataset.threadId).not.toBe('thread-1')
+})
+
 it('trashes successive sender rows while writes and the next reader are still pending', async () => {
-  const { api, emitChanged } = await mountSections((rows) =>
-    rows.map((row) => ({
-      ...row,
-      inboxSender: {
-        accountId: row.accountId,
-        address: 'same@example.test',
-        status: 'new',
-        messageId: row.id,
-        revision: 1,
-      },
-    })),
-  )
+  const { api, emitChanged } = await mountSections(sameSender)
   const detail = deferred<void>()
   const read = api.thread.getMockImplementation()
   if (!read) throw new Error('Missing detail reader')

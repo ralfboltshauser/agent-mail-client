@@ -326,6 +326,7 @@ export function MailWorkspace({
       !expanded &&
       listed &&
       !notificationRow &&
+      (inbox.senderId !== null || listed.inboxSender?.status !== 'new') &&
       !listed.labelIds.includes(`${listed.accountId}:TRASH`) &&
       accounts.some(
         (account) => account.id === listed.accountId && canTrash(listed, account, labels),
