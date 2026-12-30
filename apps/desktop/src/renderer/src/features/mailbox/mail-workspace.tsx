@@ -5,7 +5,7 @@ import { AppSidebar, systemViews } from '@/components/app-sidebar'
 import { CommandPalette } from '@/components/command-palette'
 import { DraftsView, OutboxView } from '@/components/compose-views'
 import { MailSettings } from '@/components/mail-settings'
-import { OrganiseNotices, OrganisePicker } from '@/components/organise'
+import { canTrash, OrganiseNotices, OrganisePicker } from '@/components/organise'
 import { ShortcutsDialog } from '@/components/shortcuts-dialog'
 import { SyncAlert } from '@/components/sync-alert'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
@@ -101,7 +101,7 @@ export function MailWorkspace({
   const sectioned = view.kind === 'inbox' && !search && !filter
   const inbox = useInboxSections({
     scope: key,
-    enabled: sectioned,
+    query: sectioned ? mailbox.query : null,
     storageKey: JSON.stringify(['amc-inbox-collapse-v1', engineUrl, accountId]),
   })
   const { focus: inboxFocus, openSender } = inbox
@@ -321,6 +321,17 @@ export function MailWorkspace({
     ownView,
     snoozeEnabled,
     actions,
+    trashSelected:
+      sectioned &&
+      !expanded &&
+      listed &&
+      !notificationRow &&
+      !listed.labelIds.includes(`${listed.accountId}:TRASH`) &&
+      accounts.some(
+        (account) => account.id === listed.accountId && canTrash(listed, account, labels),
+      )
+        ? () => void inbox.trash(listed.id)
+        : undefined,
     compose,
     dialogs,
     goTo,

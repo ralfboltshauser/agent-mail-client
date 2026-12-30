@@ -4,6 +4,8 @@ import { useBucketOrder } from '@/data/buckets'
 import { shareReply } from '@/data/share-reply'
 import type { InboxSection, ThreadIndex } from '@/data/thread-queries'
 import { recordCaughtFailure } from '@/lib/failure'
+import type { MailboxThreadQuery } from './mailbox-queries'
+import { useInboxTrash } from './use-inbox-trash'
 
 const NO_IDS: readonly string[] = []
 type CollapsePreferences = Partial<Record<InboxSection, boolean>>
@@ -39,6 +41,7 @@ function readPreferences(key: string): CollapsePreferences {
 
 // Cache only derived topology, so snapshot reads can share a value across subscribers.
 function inboxLayoutSelector(
+  hidden: ReadonlySet<string>,
   collapsed: CollapsePreferences,
   bucketOrder: readonly BucketDefinition['id'][],
 ) {
@@ -66,10 +69,11 @@ function inboxLayoutSelector(
     const unknown = [...order.keys()].filter((section) => !ordered.has(section)).sort()
     for (const section of [...sectionOrder, ...unknown, 'Unassigned'] as const) {
       const entry = order.get(section)
-      if (!entry) continue
+      if (!entry || entry.rowIds.every((id) => hidden.has(id))) continue
       items.push({ kind: 'header', section, id: inboxHeaderId(section) })
       if (collapsed[section]) continue
       entry.rowIds.forEach((threadId, index) => {
+        if (hidden.has(threadId)) return
         ids.push(threadId)
         items.push({
           kind: section === 'New senders' ? 'sender' : 'thread',
@@ -87,13 +91,15 @@ function inboxLayoutSelector(
 export function useInboxSections({
   scope,
   storageKey,
-  enabled,
+  query,
 }: {
   scope: string
   storageKey: string
-  enabled: boolean
+  query: MailboxThreadQuery | null
 }) {
-  const bucketOrder = useBucketOrder(enabled)
+  const bucketOrder = useBucketOrder(query !== null)
+  const { pending, trash } = useInboxTrash(query)
+  const hidden = useMemo(() => new Set(pending.map(({ id }) => id)), [pending])
   const [preferences, setPreferences] = useState(() => ({
     storageKey,
     value: readPreferences(storageKey),
@@ -111,17 +117,18 @@ export function useInboxSections({
   const collapsed = preferences.value
 
   const readLayout = useMemo(
-    () => (senderId === null ? inboxLayoutSelector(collapsed, bucketOrder) : () => undefined),
-    [collapsed, bucketOrder, senderId],
+    () =>
+      senderId === null ? inboxLayoutSelector(hidden, collapsed, bucketOrder) : () => undefined,
+    [collapsed, bucketOrder, senderId, hidden],
   )
   const readIds = useCallback(
     (data: ThreadIndex | undefined) => {
       if (!data?.inbox) return undefined
-      return senderId === null
-        ? readLayout(data)?.ids
-        : (data.inbox.cards.get(senderId)?.threadIds ?? NO_IDS)
+      if (senderId === null) return readLayout(data)?.ids
+      const ids = data.inbox.cards.get(senderId)?.threadIds ?? NO_IDS
+      return hidden.size ? ids.filter((id) => !hidden.has(id)) : ids
     },
-    [readLayout, senderId],
+    [readLayout, senderId, hidden],
   )
   const lastOrder = useRef<{ scope: string; ids: readonly string[] } | null>(null)
   const getPreviousOrder = useCallback(() => {
@@ -151,6 +158,7 @@ export function useInboxSections({
     setLocal((current) => ({ ...current, sender }))
   }, [])
   return {
+    trash,
     readIds,
     readLayout,
     lastOrder,

@@ -40,6 +40,7 @@ export function useMailCommands({
   ownView,
   snoozeEnabled,
   actions,
+  trashSelected,
   compose,
   dialogs,
   goTo,
@@ -60,6 +61,7 @@ export function useMailCommands({
   filterActions: FilterAction[]
   ownView: boolean
   snoozeEnabled: boolean
+  trashSelected?: () => void
   actions: ReturnType<typeof useThreadActions>
   compose: ReturnType<typeof useMailCompose>
   dialogs: ReturnType<typeof useMailDialogs>
@@ -239,6 +241,16 @@ export function useMailCommands({
           },
         ]),
       ),
+      ...(trashSelected
+        ? {
+            [mailShortcuts.trash]: (event: KeyboardEvent) => {
+              if (event.repeat) return
+              if (event.target === readerFocus.list.current?.querySelector('[role="listbox"]'))
+                trashSelected()
+              else organise.controls.find(({ key }) => key === mailShortcuts.trash)?.run()
+            },
+          }
+        : {}),
       [mailShortcuts.compose]: () => void startCompose('new'),
       [mailShortcuts.reply]: () => {
         if (!ownView) reply('reply')

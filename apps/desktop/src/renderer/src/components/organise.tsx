@@ -55,8 +55,10 @@ const run = async (action: OrganiseAction, description: string) => {
           onClick: () => void run({ kind: 'undo', threadId: action.threadId, mutationId: id }, ''),
         },
       })
+    return true
   } catch (error) {
     toast.error('Could not organise this Thread', { description: failureText(error) })
+    return false
   }
 }
 export { run as runOrganise }
@@ -89,6 +91,20 @@ export function OrganiseNotices() {
     return getAmc().onChanged(showErrors)
   }, [])
   return null
+}
+
+export function canTrash(
+  thread: ThreadSummary,
+  account: Pick<AccountSummary, 'kind' | 'imapMoves'>,
+  labels: Label[],
+) {
+  return (
+    account.kind !== 'imap' ||
+    (account.imapMoves !== false &&
+      labels.some(
+        (label) => label.id === `${thread.accountId}:TRASH` && label.accountId === thread.accountId,
+      ))
+  )
 }
 
 export function useOrganise(
@@ -143,7 +159,7 @@ export function useOrganise(
         icon: Clock3,
         run: (trigger) => openPicker('snooze', thread, trigger),
       })
-    if (!imap || (canMove && has('TRASH') && (!trashed || has('INBOX')))) {
+    if (!imap || (canTrash(thread, account, labels) && (!trashed || has('INBOX')))) {
       controls.push({
         name: trashed ? 'Restore from Trash' : 'Move to Trash',
         id: 'trash',
@@ -246,7 +262,7 @@ interface PickerProps {
   labels: Label[]
   onClose: () => void
   focusFallback?: () => void
-  run: (action: OrganiseAction, description: string) => Promise<void>
+  run: (action: OrganiseAction, description: string) => void
 }
 
 function tomorrowMorning(): Date {
