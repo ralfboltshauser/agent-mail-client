@@ -40,6 +40,7 @@ export function useMailCommands({
   ownView,
   snoozeEnabled,
   actions,
+  pendingArchive,
   trashSelected,
   compose,
   dialogs,
@@ -61,6 +62,7 @@ export function useMailCommands({
   filterActions: FilterAction[]
   ownView: boolean
   snoozeEnabled: boolean
+  pendingArchive?: { key: string; run: () => void }
   trashSelected?: () => void
   actions: ReturnType<typeof useThreadActions>
   compose: ReturnType<typeof useMailCompose>
@@ -241,6 +243,17 @@ export function useMailCommands({
           },
         ]),
       ),
+      ...(pendingArchive
+        ? {
+            [pendingArchive.key]: {
+              when: (event: KeyboardEvent) =>
+                event.target === readerFocus.list.current?.querySelector('[role="listbox"]'),
+              run: (event: KeyboardEvent) => {
+                if (!event.repeat) pendingArchive.run()
+              },
+            },
+          }
+        : {}),
       ...(trashSelected
         ? {
             [mailShortcuts.trash]: (event: KeyboardEvent) => {
