@@ -26,6 +26,10 @@ The owner can open a feedback thread from AMC with **⌘⇧F**. Use the [AMC fee
 
 Use the [AMC work skill](.agents/skills/amc-work/SKILL.md) when asked to fix a bug, polish the UI, change an interaction, or build a feature in AMC. It routes the work and registers the steps in T3's Tasks drawer. Feedback intake hands off to the same skill.
 
+## Release before settling
+
+For every AMC change, the owning T3 thread must stay active through merge and release. Call `t3_thread_organize` with `action: "unsettle"` before merging and again on any wake while release work remains. After merge, follow the [AMC release skill](.agents/skills/amc-release/SKILL.md) with `--pr <number>`. Only call `settle` after the full release succeeds for all merged work in the thread. Keep the thread active on failure, interruption, or a requested stop before release. Delegates report to their parent without releasing. Honor explicit user limits.
+
 ## Agent workspaces and scratch files
 
 - For implementation and review delegates, target the AMC project and use T3-managed worktree isolation. For a read-only review, inspect the branch or PR diff directly if it already has the evidence you need.
